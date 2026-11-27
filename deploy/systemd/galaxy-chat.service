@@ -1,0 +1,18 @@
+[Unit]
+Description=Galaxy Platform Review Chat Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/data/galaxy_decomposition_evaluation/code/platform_v4_local
+Environment=HOME=/home/ad
+Environment=PATH=/home/ad/miniconda3/bin:/home/ad/.local/bin:/home/ad/.nvm/versions/node/v22.23.0/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/mnt/data/galaxy_decomposition_evaluation/code/platform_v4_local/scripts/start-chat.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

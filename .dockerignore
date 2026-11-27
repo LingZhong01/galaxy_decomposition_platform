@@ -1,0 +1,7 @@
+.env
+.git/
+runtime/
+__pycache__/
+*.pyc
+*.log
+tests/

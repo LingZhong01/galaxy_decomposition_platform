@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+runtime.env
+runtime.env.*
+!runtime.env.example
+/runtime/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.log
+*.sqlite3*
+*.key
+/test_gemini_api.txt
+/docs/平台修改建议.pptx

@@ -1,0 +1,25 @@
+FROM astro-workbench-single-band:4.0.1
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    MPLBACKEND=Agg \
+    MPLCONFIGDIR=/data/cache/matplotlib \
+    GALFIT_BIN=/opt/bin/galfit
+
+# The validated CPU base already contains the complete single-band stack.
+# The restrict MCP additionally uses networkx for its optional beam graph.
+RUN python -m pip install --no-cache-dir "networkx>=3,<4"
+
+WORKDIR /opt/app/communication-v4
+COPY communication/main.py communication/direct_fit_runner.py communication/google_service_account.py ./
+COPY mcp-main/src /opt/mcp/main/src
+COPY mcp-main/CLAUDE.md /opt/mcp/main/CLAUDE.md
+COPY mcp-restrict/src /opt/mcp/restrict/src
+COPY mcp-restrict/CLAUDE.md /opt/mcp/restrict/CLAUDE.md
+COPY docker/agent-entrypoint.sh /usr/local/bin/agent-entrypoint
+RUN chmod 0755 /usr/local/bin/agent-entrypoint \
+    && mkdir -p /data/communication /data/log/communication /data/staging /data/cache/matplotlib /data/home/app
+
+EXPOSE 8010
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/agent-entrypoint"]
+CMD ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8010"]

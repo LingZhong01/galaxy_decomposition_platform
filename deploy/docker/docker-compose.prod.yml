@@ -1,0 +1,90 @@
+name: astro-workbench-v4
+
+services:
+  platform:
+    image: astro-workbench-platform:${ASTRO_IMAGE_TAG:-4.1.0}
+    restart: unless-stopped
+    environment:
+      PLATFORM_RUNTIME_ROOT: /data/platform
+      PLATFORM_DB_PATH: /data/platform/platform.sqlite3
+      PLATFORM_STORAGE_ROOT: /data/storage
+      MODEL_SETTINGS_KEY_FILE: /data/platform/model-settings.key
+      PLATFORM_PUBLIC_URL: ${PLATFORM_PUBLIC_URL:-http://127.0.0.1:4173}
+      COMMUNICATION_SERVICE_URL: http://agent-runtime:8010
+      CHAT_SERVICE_URL: http://chat-service:8030
+      FIT_EXECUTION_MODE: remote
+      SINGLE_BAND_ONLY: "true"
+      BOOTSTRAP_ADMIN_ENABLED: "false"
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+    ports:
+      - "4173:4173"
+    volumes:
+      - ${ASTRO_DATA_DIR:-/srv/astro-workbench/data}:/data
+    depends_on:
+      agent-runtime:
+        condition: service_healthy
+      chat-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4173/health', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 8
+
+  chat-service:
+    image: astro-workbench-platform:${ASTRO_IMAGE_TAG:-4.1.0}
+    restart: unless-stopped
+    command: ["python", "-m", "uvicorn", "app.chat_service:app", "--host", "0.0.0.0", "--port", "8030"]
+    env_file:
+      - ./runtime.env
+    environment:
+      PLATFORM_RUNTIME_ROOT: /data/platform
+      PLATFORM_DB_PATH: /data/platform/platform.sqlite3
+      PLATFORM_STORAGE_ROOT: /data/storage
+      MODEL_SETTINGS_KEY_FILE: /data/platform/model-settings.key
+      CHAT_MODEL_ENV_FILE: /dev/null
+      CHAT_CLAUDE_BIN: /usr/local/bin/claude
+    ports:
+      - "127.0.0.1:8030:8030"
+    volumes:
+      - ${ASTRO_DATA_DIR:-/srv/astro-workbench/data}:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8030/health', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 8
+
+  agent-runtime:
+    image: astro-workbench-agent-runtime:${ASTRO_IMAGE_TAG:-4.1.0}
+    restart: unless-stopped
+    env_file:
+      - ./runtime.env
+    environment:
+      GALAXY_DATA_ROOT: /data
+      LOCAL_GALFIT_STAGE_ROOT: /data/staging
+      COMMUNICATION_SERVICE_DB: /data/communication/communication_service.sqlite3
+      COMMUNICATION_SERVICE_LOG_DIR: /data/log/communication
+      COMMUNICATION_SERVICE_PUBLIC_URL: http://127.0.0.1:8010
+      COMMUNICATION_FILE_BACKEND: local
+      GALAXY_MCP_VARIANT: ${GALAXY_MCP_VARIANT:-restrict}
+      GALAXY_MCP_STDIO_COMMAND: cd {mcp_root} && PYTHONPATH=src MPLCONFIGDIR=/data/cache/matplotlib FIT_ROUND_EVENT_URL={event_url} python -m mcp_server --transport stdio
+      GALFIT_BIN: /opt/bin/galfit
+      CLAUDE_BIN: /usr/local/bin/claude
+      DIRECT_FIT_PYTHON: /usr/local/bin/python
+      DIRECT_GALFITS_PYTHON: /usr/local/bin/python
+      HOME: /data/home/app
+      MPLCONFIGDIR: /data/cache/matplotlib
+      SINGLE_BAND_ONLY: "true"
+      MAX_CONCURRENT_CODEX_WORKERS: ${MAX_CONCURRENT_CODEX_WORKERS:-1}
+      AGENT_TIMEOUT_SEC: ${AGENT_TIMEOUT_SEC:-7200}
+      AGENT_STREAM_LIMIT_BYTES: ${AGENT_STREAM_LIMIT_BYTES:-16777216}
+    ports:
+      - "127.0.0.1:8010:8010"
+    volumes:
+      - ${ASTRO_DATA_DIR:-/srv/astro-workbench/data}:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 8
+

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>星系成分拟合数据交互平台 4.0</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261117-export1">
+  <link rel="stylesheet" href="/static/task-failures.css?v=20261027-2">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#data"><span class="brand-mark small">◉</span><strong>星系成分拟合数据交互平台</strong><em>4.0</em></a>
+    <nav>
+      <button data-view="data" class="active">数据管理</button>
+      <button data-view="tasks">拟合任务</button>
+    </nav>
+    <div class="account"><span id="account-name"></span><button id="model-settings-open">模型设置</button><button id="change-password-open">修改密码</button><button id="user-management-open" class="hidden">账号管理</button><form action="/api/logout" method="post"><button title="退出">退出</button></form></div>
+  </header>
+
+  <main>
+    <section id="view-data" class="view active">
+      <div class="page-head">
+        <div><p class="eyebrow">DATA MANAGEMENT</p><h1>星系数据</h1><p>每个星系只占一行；源数据版本与完整拟合历史都从这里进入。</p></div>
+        <div class="head-actions"><button class="secondary" id="upload-open">上传数据</button><button class="secondary" id="export-open" disabled>下载选中目标</button><button class="danger-outline hidden" id="stop-selected" disabled>停止选中目标</button><button class="primary" id="fit-open" disabled>批量拟合 <span id="selected-count"></span></button></div>
+      </div>
+      <div class="data-scope-tabs" role="tablist" aria-label="数据范围"><button class="active" data-data-scope="owned" role="tab">我的数据</button><button data-data-scope="shared" role="tab">共享项目</button></div>
+      <div class="toolbar card"><label class="project-filter"><span>Project name</span><select id="project-select"></select></label><button class="secondary hidden" id="project-members-open" type="button">成员管理</button><input id="target-search" placeholder="搜索星系 ID"><span id="data-summary" class="muted"></span></div>
+      <div id="shared-data-note" class="shared-data-note hidden">共享项目为只读：你可以查看拟合历史、结果文件并下载，但不能上传数据、发起拟合或修改审核结果。</div>
+      <div class="table-card card">
+        <table><thead><tr><th><input id="select-all" type="checkbox"></th><th>星系</th><th>原图</th><th>数据类型</th><th>Project name</th><th>拟合历史</th><th>当前接受结果</th><th>初始特定拟合要求</th><th>最近状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="target-rows"></tbody></table>
+        <div id="target-empty" class="empty hidden"><b>还没有星系数据</b><span>上传 image、sigma、PSF、mask 和可选的 feedme 文件后即可创建批量拟合。</span></div>
+      </div>
+    </section>
+
+    <section id="view-tasks" class="view">
+      <div class="page-head"><div><p class="eyebrow">FIT TASKS</p><h1>拟合任务</h1><p>查看任务执行进度；首个目标完成后即可进入同一工作区开始审核。</p></div></div>
+      <div class="task-table card"><table><thead><tr><th>项目 / 任务</th><th>执行 Task</th><th>目标进度</th><th>审核</th><th>状态</th><th>最近更新</th><th>操作</th></tr></thead><tbody id="task-cards"></tbody></table></div>
+      <div id="task-empty" class="empty card hidden"><b>还没有拟合任务</b></div>
+    </section>
+
+    <section id="view-review" class="view review-view">
+      <div class="review-head">
+        <button class="link-button" data-view-jump="tasks">← 返回任务列表</button>
+        <div><span class="eyebrow">FIT TASK WORKSPACE</span><select id="review-task-select"></select><p id="review-task-meta"></p></div>
+        <div class="review-head-actions"><div id="review-progress"></div><button id="workspace-retry-failed" class="secondary hidden" type="button">重新拟合失败目标</button><button id="workspace-stop-task" class="danger-outline hidden" type="button">停止任务</button></div>
+      </div>
+      <div class="review-stats" id="review-stats"></div>
+      <div class="review-layout">
+        <aside class="review-targets card"><div class="panel-title"><div><h2>目标列表</h2><p>审核状态自动保存</p></div></div><div id="review-target-list"></div></aside>
+        <div class="review-splitter" data-review-splitter="left" role="separator" aria-label="调整目标列表宽度" aria-orientation="vertical" tabindex="0" title="拖动调整宽度；双击恢复默认"></div>
+        <section class="review-result card">
+          <div class="panel-title review-result-head"><div><h2 id="review-target-title">请选择目标</h2><div class="review-node-line"><div class="review-round-picker"><select id="review-node-select" aria-label="查看拟合轮次"></select><small id="review-node-id">尚未选择结果节点</small></div><div id="review-node-badges" class="node-status-badges"></div></div></div><div class="review-node-actions"><div class="round-step-actions" aria-label="快速切换拟合轮次"><button id="review-prev-node" class="secondary" type="button">← 上一轮</button><button id="review-next-node" class="secondary" type="button">下一轮 →</button></div><button id="review-update-indicator" class="review-update-indicator hidden" type="button" title="点击载入当前星系的新结果">有新结果，点击刷新</button><button id="set-review-node" class="secondary hidden" type="button">设置最佳拟合节点</button><button id="history-open" class="link-button">查看历史关系 →</button></div></div>
+          <div class="result-tabs"><button class="active" data-result-tab="fit">拟合结果</button><button data-result-tab="summary">summary.md</button><button data-result-tab="analysis">Agent 分析</button><button data-result-tab="files">结果文件</button><button data-result-tab="activity">运行记录</button></div>
+          <div class="preview-stage"><img id="review-preview" alt="拟合结果"><button id="review-zoom" class="image-zoom hidden" type="button">⛶ 放大</button><div id="preview-placeholder">请选择一个审核目标</div><div id="review-text" class="review-inline-text review-markdown hidden"></div><div id="review-files" class="review-inline-files hidden"></div><div id="review-activity" class="review-activity-panel hidden"><div class="task-activity-head"><div><h3>实时运行记录</h3><p>通过 SSE 持续追加 Communication、Agent、MCP 与 GALFIT 事件；敏感凭据和模型内部思维不会展示。</p></div><span id="activity-current-stage">SSE 连接中</span></div><div id="task-activity-list"><p class="muted">选择目标后显示完整运行事件</p></div></div></div>
+          <div id="result-meta" class="result-meta"></div>
+          <div class="decision result-decision-bar"><h3>结果标记</h3><div><button data-decision="Accept">✓ Accept<span>接受结果</span></button><button data-decision="Refine">↻ Refine<span>继续改进</span></button></div><button id="review-next-target" class="secondary next-target-button" type="button">下一个目标 →</button><section id="refine-panel" class="refine-panel hidden"><label for="refine-base-node">拟合起点</label><select id="refine-base-node"><option value="__source__">从头重新拟合（源数据）</option></select><label for="refine-instruction">本轮修改要求</label><textarea id="refine-instruction" placeholder="例如：增加 bar 成分，固定 bulge 的 Sérsic index 为 n=4，并重点检查中心残差。"></textarea><small id="refine-base-hint">请选择从源数据重新开始，或从某个成功节点继续。</small><button id="refit-current" class="primary" type="button">保存要求并重新拟合</button></section></div>
+        </section>
+        <div class="review-splitter" data-review-splitter="right" role="separator" aria-label="调整 AI 对话宽度" aria-orientation="vertical" tabindex="0" title="拖动调整宽度；双击恢复默认"></div>
+        <aside class="review-side card">
+          <div class="panel-title"><div><h2>AI 对话</h2><p>围绕当前目标提问；对话历史属于整个 Fit Task</p></div><span id="chat-ready-status" class="chat-ready-status">未准备</span></div>
+          <div class="conversation"><h3>当前星系对话</h3><div id="messages"></div><form id="message-form"><textarea id="message-input" placeholder="询问当前星系的拟合结果、轮次或修改建议……"></textarea><button class="primary" type="submit">发送</button></form></div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="upload-dialog" class="upload-dialog">
+    <form method="dialog" class="dialog-head"><div><h2>新增记录</h2></div><button aria-label="关闭">×</button></form>
+    <form id="upload-form" class="upload-form">
+      <section class="upload-guide">
+        <h3>上传说明：</h3>
+        <ol>
+          <li>每个星系对应一个 GalaxyID 文件夹，原始数据需放在 <code>raw/</code> 目录下；支持 <code>.fit</code> 和 <code>.fits</code>（不区分大小写）。示例：<code>GalaxyID/raw/*.fit</code> 或 <code>GalaxyID/raw/*.fits</code></li>
+          <li>GalaxyID 必须以英文字母或数字开头，仅支持英文字母、数字、下划线（_）和连字符（-），长度为 1～64 个字符，且在同一项目内不可重复。</li>
+          <li>支持上传包含单个或多个 GalaxyID 文件夹的一个 ZIP 压缩包；GalaxyID 文件夹可以直接位于 ZIP 第一层，也可以统一放在一个外层目录中。</li>
+          <li>可在每个 GalaxyID 目录根部放置一个固定命名的 <code>galaxy_structure.txt</code>（路径：<code>GalaxyID/galaxy_structure.txt</code>，UTF-8 纯文本，最多 8000 个字符）。系统会把文件内容写入该星系的“初始特定拟合要求”，上传后仍可在数据列表中追加或修改。</li>
+          <li>如在 GalaxyID 目录下检测到 <code>GalaxyID/*.feedme</code> 单波段拟合配置文件，系统会将其归入初始节点的 input/ 目录。</li>
+          <li>不支持直接上传单个 <code>.fit</code>/<code>.fits</code> 文件或单独的 <code>raw/</code> 目录。</li>
+        </ol>
+      </section>
+      <div class="upload-fields">
+        <label class="upload-row"><span><i>*</i>项目名称：</span><input name="project_name" required maxlength="64" placeholder="请输入项目名称"></label>
+        <div class="upload-row"><span><i>*</i>数据类型：</span><div class="radio-options"><label><input type="radio" name="data_type" value="single_band" required {% if single_band_only %}checked{% endif %}> 单波段</label>{% if not single_band_only %}<label><input type="radio" name="data_type" value="multi_band" required> 多波段</label>{% endif %}</div></div>
+        <div class="upload-row upload-file-row"><span><i>*</i>上传文件：</span><label class="archive-drop"><input id="archive-input" name="archive" type="file" accept=".zip,application/zip" required><span class="archive-icon">▱</span><b id="archive-caption">请上传一个 ZIP 包</b><small>点击选择文件，或将 ZIP 文件拖到这里</small></label></div>
+        <p class="form-error"></p>
+      </div>
+      <footer class="upload-actions"><button class="danger-outline" id="upload-clear" type="reset">清 空</button><button class="primary" id="upload-submit" type="submit" disabled>确 认</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="fit-dialog"><form method="dialog" class="dialog-head"><div><h2>创建批量拟合任务</h2><p id="fit-target-caption"></p></div><button>×</button></form><form id="fit-form" class="dialog-body"><label>任务名称<input name="task_name" required value="单波段自动拟合"></label><label>统一拟合要求<textarea name="common_instruction" placeholder="例如：自动完成 Bulge + Disk 拟合，并检查中心残差。"></textarea></label><section class="round-limit-fields"><label>拟合轮次策略<select name="round_limit_mode"><option value="strict">限制总拟合轮次</option><option value="agent">AI 自行决定（不设上限）</option></select></label><label id="fit-max-round-field">总计最大拟合轮次<input name="fit_max_round" type="number" value="3" min="1" max="30"><small>所有实际 GALFIT 拟合均计入，包括仲裁拟合。</small></label></section><label>任务备注<textarea name="note" placeholder="仅用于任务管理，不作为拟合指令"></textarea></label><section id="per-target-instructions" class="instruction-summary"></section><p class="form-error"></p><button class="primary" type="submit">开始批量拟合</button></form></dialog>
+
+  <dialog id="retry-failed-dialog" class="retry-failed-dialog">
+    <form method="dialog" class="dialog-head"><div><h2>确认重新拟合失败目标</h2><p id="retry-task-caption"></p></div><button aria-label="关闭">×</button></form>
+    <div class="retry-confirm-body">
+      <div class="retry-task-settings">
+        <section class="retry-common-instruction"><span>本任务统一拟合要求</span><p id="retry-common-instruction"></p></section>
+        <section class="retry-round-setting"><span>拟合轮次配置</span><p id="retry-round-setting"></p><small id="retry-round-hint"></small></section>
+      </div>
+      <section><div class="retry-section-head"><h3>本次重新拟合目标</h3><span id="retry-target-count"></span></div><div id="retry-target-list" class="retry-target-list"></div></section>
+      <p class="retry-note">确认后仅重新提交以上失败目标，并沿用原任务的统一要求、目标特定要求、源数据和轮次策略。</p>
+      <p id="retry-error" class="form-error"></p>
+    </div>
+    <footer class="retry-confirm-actions"><form method="dialog"><button class="secondary" type="submit">取消</button></form><button id="retry-confirm-submit" class="primary" type="button">确认重新拟合</button></footer>
+  </dialog>
+
+  <dialog id="history-dialog" class="wide-dialog history-dialog"><div class="dialog-head"><div><h2 id="history-title">历史拟合关系</h2><p>点击轮次查看详情；↑/↓ 沿分支切换，←/→ 切换同轮并行节点。</p></div><div class="history-actions"><span class="history-legend"><i class="ai"></i>AI 推荐 <i class="human"></i>人工审核</span><span id="compare-caption">尚未选择比较节点</span><button id="compare-open" class="primary" disabled>比较所选节点</button><form method="dialog"><button class="dialog-close">×</button></form></div></div><div class="history-layout"><div id="history-content" class="history-content"></div><aside id="history-detail" class="history-detail"></aside></div></dialog>
+  <dialog id="compare-dialog" class="wide-dialog compare-dialog"><form method="dialog" class="dialog-head"><div><h2 id="compare-title">两个拟合节点比较</h2><p>并排查看结果图、拟合指标和节点文件。</p></div><button>×</button></form><div id="compare-content" class="compare-content"></div></dialog>
+  <dialog id="image-dialog" class="image-dialog"><form method="dialog" class="dialog-head"><div><h2 id="image-dialog-title">拟合结果大图</h2><p>关闭后返回当前工作位置。</p></div><button>×</button></form><div class="image-dialog-stage"><img id="image-dialog-content" alt="拟合结果大图"></div></dialog>
+  <dialog id="password-dialog"><form method="dialog" class="dialog-head"><div><h2>修改密码</h2><p>修改后其他设备上的登录会话将失效。</p></div><button>×</button></form><form id="password-form" class="dialog-body"><label>当前密码<input name="current_password" type="password" required autocomplete="current-password"></label><label>新密码<input name="new_password" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></label><label>确认新密码<input name="confirm_password" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></label><p class="form-error"></p><button class="primary" type="submit">保存新密码</button></form></dialog>
+  <dialog id="model-settings-dialog" class="wide-dialog model-settings-dialog">
+    <form method="dialog" class="dialog-head"><div><h2>模型 API 设置</h2><p>每个账号独立保存；API Key 加密存储且不会回显。</p></div><button aria-label="关闭">×</button></form>
+    <div class="model-settings-body"><div id="model-settings-list" class="model-settings-list"></div><p class="model-settings-note">保存后立即成为该账号后续任务的持久默认配置；“测试连接”仅用于验证连通性。未配置的用途使用平台内置模型，修改配置不会影响已经运行的 Fit Task。</p></div>
+  </dialog>
+  <dialog id="project-members-dialog" class="wide-dialog project-members-dialog">
+    <form method="dialog" class="dialog-head"><div><h2 id="project-members-title">项目成员</h2><p>按用户名添加只读成员；成员可在“共享项目”中访问本项目。</p></div><button aria-label="关闭">×</button></form>
+    <div class="project-members-layout">
+      <form id="project-member-form" class="project-member-form">
+        <h3>添加成员</h3>
+        <label>用户名<input name="username" minlength="3" maxlength="32" required placeholder="输入已注册用户名"></label>
+        <label>项目权限<select name="role"><option value="viewer">Viewer（只读）</option></select></label>
+        <p class="form-error"></p>
+        <button class="primary" type="submit">添加到项目</button>
+      </form>
+      <section class="project-member-list"><div class="member-list-head"><div><h3>当前成员</h3><p id="project-members-caption" class="muted"></p></div></div><div class="table-card"><table class="members-table"><thead><tr><th>用户</th><th>权限</th><th>加入时间</th><th>操作</th></tr></thead><tbody id="project-member-rows"></tbody></table><div id="project-members-empty" class="empty hidden"><b>还没有项目成员</b><span>添加成员后，对方即可只读查看该项目。</span></div></div></section>
+    </div>
+  </dialog>
+  <dialog id="export-dialog" class="export-dialog">
+    <form method="dialog" class="dialog-head"><div><h2>导出星系数据与拟合记录</h2><p id="export-caption"></p></div><button aria-label="关闭">×</button></form>
+    <div class="export-dialog-body">
+      <div id="export-status" class="export-status"><b>正在准备 ZIP…</b><span>源数据只保存一份，拟合节点按 fit-XX / round-XX[-分支] 整理。</span></div>
+      <section class="export-structure"><h3>导出内容</h3><p>包含源数据、每个拟合节点最终使用的配置、结果与失败诊断、<code>node.json</code>、<code>history.json</code>；不重复保存中间 <code>_iterN</code> 配置。</p></section>
+      <p id="export-error" class="form-error"></p>
+    </div>
+    <footer class="export-actions"><form method="dialog"><button class="secondary">关闭</button></form><button id="export-script" class="secondary" type="button" disabled>下载脚本</button><button id="export-download" class="primary" type="button" disabled>下载 ZIP</button></footer>
+  </dialog>
+  <dialog id="users-dialog" class="wide-dialog users-dialog"><form method="dialog" class="dialog-head"><div><h2>账号管理</h2><p>忘记密码申请会显示在这里；重置后用户首次登录必须修改临时密码。</p></div><button>×</button></form><div class="users-layout"><form id="create-user-form" class="create-user-panel"><h3>创建账号</h3><label>用户名<input name="username" minlength="3" maxlength="32" required placeholder="例如 zhangsan"></label><label>显示名称<input name="display_name" maxlength="64" required placeholder="例如 张三"></label><label>临时密码<input name="temporary_password" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></label><p class="form-error"></p><button class="primary" type="submit">创建用户</button></form><section class="user-list-panel"><h3>平台账号</h3><div class="table-card"><table class="users-table"><thead><tr><th>用户</th><th>角色</th><th>状态</th><th>密码重置</th><th>最后登录</th><th>操作</th></tr></thead><tbody id="user-rows"></tbody></table></div></section></div></dialog>
+  <div id="toast"></div>
+  <script src="/static/app.js?v=20261118-task-order1"></script>
+</body>
+</html>

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>登录 · 星系成分拟合数据交互平台</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261110-1">
+</head>
+<body class="login-body">
+  <main class="login-shell">
+    <section class="login-brand">
+      <div class="brand-mark">◉</div>
+      <div>
+        <span class="eyebrow">ASTRO WORKBENCH 4.0</span>
+        <h1>让拟合历史成为<br>可追踪的研究资产</h1>
+        <p>管理源数据、批量运行自动拟合，并在同一个工作台完成结果审核。</p>
+      </div>
+    </section>
+    <section class="login-card">
+      <div class="auth-tabs" role="tablist">
+        <button class="active" type="button" data-auth-tab="login">登录</button>
+        <button type="button" data-auth-tab="register">注册</button>
+      </div>
+      <div class="auth-heading" data-auth-heading="login">
+        <h2>登录平台</h2><p>使用平台账号登录</p>
+      </div>
+      <div class="auth-heading hidden" data-auth-heading="register">
+        <h2>创建账号</h2><p>注册后可直接进入平台</p>
+      </div>
+      <div class="auth-heading hidden" data-auth-heading="forgot">
+        <h2>忘记密码</h2><p>提交后由平台管理员设置一次性临时密码</p>
+      </div>
+      <form id="login-form" class="auth-form">
+        <label>用户名<input name="username" required maxlength="32" autocomplete="username" autofocus></label>
+        <label>密码<input name="password" required maxlength="128" type="password" autocomplete="current-password"></label>
+        <button id="forgot-password-open" class="auth-text-button" type="button">忘记密码？</button>
+        <p id="login-error" class="form-error"></p>
+        <button class="primary wide" type="submit">登录</button>
+      </form>
+      <form id="register-form" class="auth-form hidden">
+        <label>用户名<input name="username" required minlength="3" maxlength="32" autocomplete="username" placeholder="3～32 位，不能与已有用户名重复"></label>
+        <label>密码<input name="password" required minlength="8" maxlength="128" type="password" autocomplete="new-password" placeholder="至少 8 位"></label>
+        <p id="register-error" class="form-error"></p>
+        <button class="primary wide" type="submit">注册并进入平台</button>
+      </form>
+      <form id="forgot-form" class="auth-form hidden">
+        <label>用户名<input name="username" required maxlength="32" autocomplete="username" placeholder="输入需要重置密码的用户名"></label>
+        <p id="forgot-error" class="form-error"></p>
+        <p id="forgot-success" class="form-success"></p>
+        <button class="primary wide" type="submit">提交重置申请</button>
+        <button id="forgot-password-back" class="auth-text-button centered" type="button">返回登录</button>
+      </form>
+    </section>
+  </main>
+  <script>
+    document.querySelector('#login-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      const response = await fetch('/api/login', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(Object.fromEntries(form))});
+      const data = await response.json();
+      if (!response.ok) document.querySelector('#login-error').textContent = data.detail || '登录失败';
+      else location.href = data.must_change_password ? '/change-password' : '/';
+    });
+    function showAuth(tab) {
+      document.querySelectorAll('[data-auth-tab]').forEach(item => item.classList.toggle('active', item.dataset.authTab === tab));
+      document.querySelectorAll('[data-auth-heading]').forEach(item => item.classList.toggle('hidden', item.dataset.authHeading !== tab));
+      document.querySelector('#login-form').classList.toggle('hidden', tab !== 'login');
+      document.querySelector('#register-form').classList.toggle('hidden', tab !== 'register');
+      document.querySelector('#forgot-form').classList.toggle('hidden', tab !== 'forgot');
+      document.querySelectorAll('.form-error,.form-success').forEach(item => item.textContent = '');
+      document.querySelector(`#${tab}-form input`)?.focus();
+    }
+    document.querySelectorAll('[data-auth-tab]').forEach((button) => button.addEventListener('click', () => {
+      const tab = button.dataset.authTab;
+      document.querySelectorAll('[data-auth-tab]').forEach(item => item.classList.toggle('active', item === button));
+      showAuth(tab);
+    }));
+    document.querySelector('#forgot-password-open').addEventListener('click', () => {
+      showAuth('forgot');
+    });
+    document.querySelector('#forgot-password-back').addEventListener('click', () => {
+      showAuth('login');
+    });
+    document.querySelector('#register-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      const error = document.querySelector('#register-error');
+      error.textContent = '';
+      const button = event.currentTarget.querySelector('button[type="submit"]');
+      button.disabled = true;
+      button.textContent = '正在注册…';
+      try {
+        const response = await fetch('/api/register', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(Object.fromEntries(form))});
+        const data = await response.json();
+        if (!response.ok) error.textContent = data.detail || '注册失败';
+        else location.href = '/';
+      } finally {
+        button.disabled = false;
+        button.textContent = '注册并进入平台';
+      }
+    });
+    document.querySelector('#forgot-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const error = document.querySelector('#forgot-error');
+      const success = document.querySelector('#forgot-success');
+      const button = form.querySelector('button[type="submit"]');
+      error.textContent = '';
+      success.textContent = '';
+      button.disabled = true;
+      button.textContent = '正在提交…';
+      try {
+        const response = await fetch('/api/forgot-password', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+        const data = await response.json();
+        if (!response.ok) error.textContent = data.detail || '提交失败';
+        else success.textContent = data.message;
+      } finally {
+        button.disabled = false;
+        button.textContent = '提交重置申请';
+      }
+    });
+  </script>
+</body>
+</html>
