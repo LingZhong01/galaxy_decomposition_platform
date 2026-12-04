@@ -196,6 +196,12 @@ CREATE TABLE IF NOT EXISTS fit_task_requests (
     PRIMARY KEY(owner_id, request_key)
 );
 
+CREATE TABLE IF NOT EXISTS deleted_fit_tasks (
+    fit_task_id TEXT PRIMARY KEY REFERENCES fit_tasks(fit_task_id),
+    deleted_by TEXT NOT NULL,
+    deleted_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS fit_task_targets (
     fit_task_target_id TEXT PRIMARY KEY,
     fit_task_id TEXT NOT NULL,
@@ -473,6 +479,8 @@ def init_database() -> None:
         _ensure_column(conn, "source_versions", "thumbnail_path", "TEXT")
         _ensure_column(conn, "source_versions", "thumbnail_status", "TEXT NOT NULL DEFAULT 'pending'")
         _ensure_column(conn, "source_versions", "thumbnail_error", "TEXT")
+        _ensure_column(conn, "source_versions", "source_generation", "INTEGER NOT NULL DEFAULT 1")
+        _ensure_column(conn, "galaxy_targets", "source_generation", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(conn, "galaxy_targets", "is_deleted", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "galaxy_targets", "initial_fit_instruction", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "galaxy_targets", "deleted_at", "TEXT")

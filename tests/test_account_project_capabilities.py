@@ -214,7 +214,7 @@ def test_project_membership_and_user_selected_model_apis(monkeypatch, tmp_path):
             "SELECT api_key_encrypted FROM user_model_settings WHERE user_id=?",
             (owner["user_id"],),
         ).fetchall()
-    assert len(encrypted) == 3
+    assert len(encrypted) == len(purposes) - 1
     assert all("secret-" not in row["api_key_encrypted"] for row in encrypted)
 
     removed = main.remove_project_member("PRJ-CAPABILITY", viewer["user_id"], owner)

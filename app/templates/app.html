@@ -71,7 +71,7 @@
         <h3>上传说明：</h3>
         <ol>
           <li>每个星系对应一个 GalaxyID 文件夹，原始数据需放在 <code>raw/</code> 目录下；支持 <code>.fit</code> 和 <code>.fits</code>（不区分大小写）。示例：<code>GalaxyID/raw/*.fit</code> 或 <code>GalaxyID/raw/*.fits</code></li>
-          <li>GalaxyID 必须以英文字母或数字开头，仅支持英文字母、数字、下划线（_）和连字符（-），长度为 1～64 个字符，且在同一项目内不可重复。</li>
+          <li>GalaxyID 必须以英文字母或数字开头，仅支持英文字母、数字、下划线（_）和连字符（-），长度为 1～64 个字符。同一项目内有效的 GalaxyID 不可重复，删除后可以同名重传。</li>
           <li>支持上传包含单个或多个 GalaxyID 文件夹的一个 ZIP 压缩包；GalaxyID 文件夹可以直接位于 ZIP 第一层，也可以统一放在一个外层目录中。</li>
           <li>可在每个 GalaxyID 目录根部放置一个固定命名的 <code>galaxy_structure.txt</code>（路径：<code>GalaxyID/galaxy_structure.txt</code>，UTF-8 纯文本，最多 8000 个字符）。系统会把文件内容写入该星系的“初始特定拟合要求”，上传后仍可在数据列表中追加或修改。</li>
           <li>如在 GalaxyID 目录下检测到 <code>GalaxyID/*.feedme</code> 单波段拟合配置文件，系统会将其归入初始节点的 input/ 目录。</li>
@@ -136,6 +136,6 @@
   </dialog>
   <dialog id="users-dialog" class="wide-dialog users-dialog"><form method="dialog" class="dialog-head"><div><h2>账号管理</h2><p>忘记密码申请会显示在这里；重置后用户首次登录必须修改临时密码。</p></div><button>×</button></form><div class="users-layout"><form id="create-user-form" class="create-user-panel"><h3>创建账号</h3><label>用户名<input name="username" minlength="3" maxlength="32" required placeholder="例如 zhangsan"></label><label>显示名称<input name="display_name" maxlength="64" required placeholder="例如 张三"></label><label>临时密码<input name="temporary_password" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></label><p class="form-error"></p><button class="primary" type="submit">创建用户</button></form><section class="user-list-panel"><h3>平台账号</h3><div class="table-card"><table class="users-table"><thead><tr><th>用户</th><th>角色</th><th>状态</th><th>密码重置</th><th>最后登录</th><th>操作</th></tr></thead><tbody id="user-rows"></tbody></table></div></section></div></dialog>
   <div id="toast"></div>
-  <script src="/static/app.js?v=20261118-task-order1"></script>
+  <script src="/static/app.js?v=20261202-delete-reupload"></script>
 </body>
 </html>

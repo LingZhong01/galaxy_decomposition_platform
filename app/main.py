@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -220,6 +221,7 @@ GALAXY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 def safe_zip_members(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     members: list[zipfile.ZipInfo] = []
+    file_paths: set[Path] = set()
     for member in archive.infolist():
         path = Path(member.filename.replace("\\", "/"))
         if path.is_absolute() or ".." in path.parts:
@@ -229,6 +231,10 @@ def safe_zip_members(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
         # Unix symlinks are not accepted; uploaded entries must be regular files/directories.
         if (member.external_attr >> 16) & 0o170000 == 0o120000:
             raise HTTPException(status_code=422, detail="ZIP 包中不能包含符号链接")
+        if not member.is_dir():
+            if path in file_paths:
+                raise HTTPException(status_code=422, detail=f"ZIP 包中有重复文件路径：{path}")
+            file_paths.add(path)
         members.append(member)
     return members
 
@@ -1376,13 +1382,24 @@ def targets(project_id: str, user: dict[str, Any] = Depends(workspace_user)) -> 
         rows = conn.execute(
             """SELECT t.*, p.project_name,
                  sv.thumbnail_path,sv.thumbnail_status,sv.thumbnail_error,
-                 (SELECT COUNT(*) FROM result_nodes n WHERE n.project_id=t.project_id AND n.galaxy_id=t.galaxy_id AND n.fitting_status='Success') AS result_count,
+                 (SELECT COUNT(*) FROM result_nodes n
+                  WHERE n.project_id=t.project_id AND n.galaxy_id=t.galaxy_id AND n.is_deleted=0 AND n.fitting_status='Success'
+                    AND COALESCE((SELECT source_generation FROM source_versions WHERE source_version_id=n.source_version_id),1)=t.source_generation) AS result_count,
                  (SELECT ftt.fitting_status FROM fit_tasks ft JOIN fit_task_targets ftt ON ftt.fit_task_id=ft.fit_task_id
-                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_task_status,
+                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id
+                    AND COALESCE((SELECT source_generation FROM source_versions WHERE source_version_id=ftt.source_version_id),1)=t.source_generation
+                    AND NOT EXISTS (SELECT 1 FROM deleted_fit_tasks d WHERE d.fit_task_id=ft.fit_task_id)
+                  ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_task_status,
                  (SELECT ftt.updated_at FROM fit_tasks ft JOIN fit_task_targets ftt ON ftt.fit_task_id=ft.fit_task_id
-                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_task_updated_at
+                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id
+                    AND COALESCE((SELECT source_generation FROM source_versions WHERE source_version_id=ftt.source_version_id),1)=t.source_generation
+                    AND NOT EXISTS (SELECT 1 FROM deleted_fit_tasks d WHERE d.fit_task_id=ft.fit_task_id)
+                  ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_task_updated_at
                  ,(SELECT ft.fit_task_id FROM fit_tasks ft JOIN fit_task_targets ftt ON ftt.fit_task_id=ft.fit_task_id
-                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_fit_task_id
+                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id
+                    AND COALESCE((SELECT source_generation FROM source_versions WHERE source_version_id=ftt.source_version_id),1)=t.source_generation
+                    AND NOT EXISTS (SELECT 1 FROM deleted_fit_tasks d WHERE d.fit_task_id=ft.fit_task_id)
+                  ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_fit_task_id
                FROM galaxy_targets t JOIN projects p ON p.project_id=t.project_id
                LEFT JOIN source_versions sv ON sv.source_version_id=t.current_source_version_id
                WHERE t.project_id=? AND t.is_deleted=0 ORDER BY t.updated_at DESC""",
@@ -1446,13 +1463,24 @@ def all_targets(
             f"""SELECT t.*, p.project_name,u.username AS owner_username,
                  sv.thumbnail_path,sv.thumbnail_status,sv.thumbnail_error,
                  {access_role_sql} AS access_role,
-                 (SELECT COUNT(*) FROM result_nodes n WHERE n.project_id=t.project_id AND n.galaxy_id=t.galaxy_id AND n.fitting_status='Success') AS result_count,
+                 (SELECT COUNT(*) FROM result_nodes n
+                  WHERE n.project_id=t.project_id AND n.galaxy_id=t.galaxy_id AND n.is_deleted=0 AND n.fitting_status='Success'
+                    AND COALESCE((SELECT source_generation FROM source_versions WHERE source_version_id=n.source_version_id),1)=t.source_generation) AS result_count,
                  (SELECT ftt.fitting_status FROM fit_tasks ft JOIN fit_task_targets ftt ON ftt.fit_task_id=ft.fit_task_id
-                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_task_status,
+                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id
+                    AND COALESCE((SELECT source_generation FROM source_versions WHERE source_version_id=ftt.source_version_id),1)=t.source_generation
+                    AND NOT EXISTS (SELECT 1 FROM deleted_fit_tasks d WHERE d.fit_task_id=ft.fit_task_id)
+                  ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_task_status,
                  (SELECT ftt.updated_at FROM fit_tasks ft JOIN fit_task_targets ftt ON ftt.fit_task_id=ft.fit_task_id
-                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_task_updated_at
+                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id
+                    AND COALESCE((SELECT source_generation FROM source_versions WHERE source_version_id=ftt.source_version_id),1)=t.source_generation
+                    AND NOT EXISTS (SELECT 1 FROM deleted_fit_tasks d WHERE d.fit_task_id=ft.fit_task_id)
+                  ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_task_updated_at
                  ,(SELECT ft.fit_task_id FROM fit_tasks ft JOIN fit_task_targets ftt ON ftt.fit_task_id=ft.fit_task_id
-                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_fit_task_id
+                  WHERE ft.project_id=t.project_id AND ftt.galaxy_id=t.galaxy_id
+                    AND COALESCE((SELECT source_generation FROM source_versions WHERE source_version_id=ftt.source_version_id),1)=t.source_generation
+                    AND NOT EXISTS (SELECT 1 FROM deleted_fit_tasks d WHERE d.fit_task_id=ft.fit_task_id)
+                  ORDER BY ft.created_at DESC,ftt.updated_at DESC LIMIT 1) AS latest_fit_task_id
                FROM galaxy_targets t JOIN projects p ON p.project_id=t.project_id
                JOIN users u ON u.user_id=p.owner_id
                LEFT JOIN source_versions sv ON sv.source_version_id=t.current_source_version_id{access_join}
@@ -1460,6 +1488,68 @@ def all_targets(
             params,
         ).fetchall()
     return [target_payload(row) for row in rows]
+
+
+def store_source_version(
+    conn: sqlite3.Connection, cleanup: ExitStack, project: dict[str, Any],
+    user: dict[str, Any], galaxy_id: str, staged_dir: Path, *,
+    display_name: str, data_type: str, band: str | None, instruction: str = "",
+    allow_new_version: bool = False,
+) -> tuple[str, list[dict[str, Any]]]:
+    project_id = project["project_id"]
+    target = conn.execute(
+        "SELECT * FROM galaxy_targets WHERE project_id=? AND galaxy_id=?", (project_id, galaxy_id),
+    ).fetchone()
+    if target and not target["is_deleted"] and not allow_new_version:
+        raise HTTPException(status_code=409, detail=f"同一项目内 GalaxyID 不可重复：{galaxy_id}")
+    replacement = bool(target and target["is_deleted"])
+    generation = (target["source_generation"] if target else 1) + int(replacement)
+    version_index = conn.execute(
+        "SELECT COALESCE(MAX(version_index),0)+1 FROM source_versions WHERE project_id=? AND galaxy_id=?",
+        (project_id, galaxy_id),
+    ).fetchone()[0]
+    version_name = f"SOURCE-V{version_index:03d}"
+    source_id = f"{version_name}-{project_id}-{galaxy_id}"
+    source_root = target_root(project, user, galaxy_id) / "source_versions"
+    source_root.mkdir(parents=True, exist_ok=True)
+    # An independent directory also avoids collisions with orphan files left by interrupted uploads.
+    source_dir = Path(tempfile.mkdtemp(prefix=f"{version_name}-", dir=source_root))
+    cleanup.callback(shutil.rmtree, source_dir)
+    shutil.copytree(staged_dir, source_dir, dirs_exist_ok=True)
+    preview = render_source_preview(source_dir)
+    saved = [
+        {"name": path.relative_to(source_dir).as_posix(), "size": path.stat().st_size, "path": str(path)}
+        for path in sorted(source_dir.rglob("*")) if path.is_file()
+    ]
+    stamp = now()
+    if replacement:
+        conn.execute(
+            """UPDATE galaxy_targets SET display_name=?,data_type=?,source_generation=?,
+               initial_fit_instruction=?,is_deleted=0,deleted_at=NULL,deleted_by=NULL,
+               accepted_node_id=NULL,accepted_from_fit_task_id=NULL,accepted_by=NULL,accepted_at=NULL,
+               created_at=?,updated_at=? WHERE project_id=? AND galaxy_id=?""",
+            (display_name, data_type, generation, instruction, stamp, stamp, project_id, galaxy_id),
+        )
+    else:
+        conn.execute(
+            """INSERT INTO galaxy_targets(project_id,galaxy_id,display_name,data_type,initial_fit_instruction,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,galaxy_id) DO UPDATE SET
+               display_name=excluded.display_name,updated_at=excluded.updated_at""",
+            (project_id, galaxy_id, display_name, data_type, instruction, stamp, stamp),
+        )
+    conn.execute(
+        """INSERT INTO source_versions(
+               source_version_id,project_id,galaxy_id,version_index,band,storage_dir,files_json,
+               created_by,created_at,thumbnail_path,thumbnail_status,thumbnail_error,source_generation
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (source_id, project_id, galaxy_id, version_index, band, str(source_dir), json_value(saved),
+         user["user_id"], stamp, preview["path"] or None, preview["status"], preview["error"] or None, generation),
+    )
+    conn.execute(
+        "UPDATE galaxy_targets SET current_source_version_id=?,updated_at=? WHERE project_id=? AND galaxy_id=?",
+        (source_id, stamp, project_id, galaxy_id),
+    )
+    return source_id, saved
 
 
 @app.post("/api/projects/import")
@@ -1518,7 +1608,8 @@ async def import_project_archive(
             raise HTTPException(status_code=422, detail="ZIP 文件已损坏或格式不正确") from exc
 
         stamp = now()
-        with connect() as conn:
+        with ExitStack() as cleanup, connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             project_row = conn.execute(
                 "SELECT * FROM projects WHERE owner_id=? AND project_name=?", (user["user_id"], project_name)
             ).fetchone()
@@ -1535,7 +1626,7 @@ async def import_project_archive(
 
             placeholders = ",".join("?" for _ in galaxy_ids)
             duplicate_rows = conn.execute(
-                f"SELECT galaxy_id FROM galaxy_targets WHERE project_id=? AND galaxy_id IN ({placeholders})",
+                f"SELECT galaxy_id FROM galaxy_targets WHERE project_id=? AND is_deleted=0 AND galaxy_id IN ({placeholders})",
                 (project_id, *galaxy_ids),
             ).fetchall()
             if duplicate_rows:
@@ -1544,57 +1635,21 @@ async def import_project_archive(
 
             imported: list[dict[str, Any]] = []
             for galaxy_id in galaxy_ids:
-                existing = conn.execute(
-                    "SELECT MAX(version_index) AS v FROM source_versions WHERE project_id=? AND galaxy_id=?",
-                    (project_id, galaxy_id),
-                ).fetchone()
-                version_index = int(existing["v"] or 0) + 1
-                source_version = f"SOURCE-V{version_index:03d}"
-                source_version_id = f"{source_version}-{project_id}-{galaxy_id}"
-                source_dir = target_root(project, user, galaxy_id) / "source_versions" / source_version
-                if source_dir.exists():
-                    raise HTTPException(status_code=409, detail=f"{galaxy_id} 的源数据版本目录已存在")
-                source_dir.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(extract_root / galaxy_id, source_dir)
-                preview = render_source_preview(source_dir)
-                saved = [
-                    {
-                        "name": str(path.relative_to(source_dir)),
-                        "size": path.stat().st_size,
-                        "path": str(path),
-                    }
-                    for path in sorted(source_dir.rglob("*"))
-                    if path.is_file()
-                ]
-                conn.execute(
-                    """INSERT INTO galaxy_targets(
-                           project_id,galaxy_id,display_name,data_type,initial_fit_instruction,created_at,updated_at
-                       ) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,galaxy_id) DO UPDATE SET
-                       data_type=excluded.data_type,
-                       initial_fit_instruction=excluded.initial_fit_instruction,
-                       updated_at=excluded.updated_at""",
-                    (project_id, galaxy_id, galaxy_id, data_type, galaxy_instructions[galaxy_id], stamp, stamp),
-                )
-                conn.execute(
-                    """INSERT INTO source_versions(
-                           source_version_id,project_id,galaxy_id,version_index,band,storage_dir,
-                           files_json,created_by,created_at,thumbnail_path,thumbnail_status,thumbnail_error
-                       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (source_version_id, project_id, galaxy_id, version_index, "r" if data_type == "single_band" else None,
-                     str(source_dir), json_value(saved), user["user_id"], stamp,
-                     preview["path"] or None, preview["status"], preview["error"] or None),
-                )
-                conn.execute(
-                    "UPDATE galaxy_targets SET current_source_version_id=?,updated_at=? WHERE project_id=? AND galaxy_id=?",
-                    (source_version_id, stamp, project_id, galaxy_id),
+                source_id, saved = store_source_version(
+                    conn, cleanup, project, user, galaxy_id, extract_root / galaxy_id,
+                    display_name=galaxy_id, data_type=data_type,
+                    band="r" if data_type == "single_band" else None,
+                    instruction=galaxy_instructions[galaxy_id],
                 )
                 imported.append({
                     "galaxy_id": galaxy_id,
-                    "source_version_id": source_version_id,
+                    "source_version_id": source_id,
                     "file_count": len(saved),
                     "has_initial_fit_instruction": bool(galaxy_instructions[galaxy_id]),
                 })
             conn.execute("UPDATE projects SET updated_at=? WHERE project_id=?", (stamp, project_id))
+            conn.commit()
+            cleanup.pop_all()
 
     return {
         "status": "success",
@@ -1618,59 +1673,27 @@ async def upload_target(
 ) -> dict[str, Any]:
     project = owned_project(project_id, user["user_id"])
     galaxy_id = galaxy_id.strip()
-    if not galaxy_id or any(char in galaxy_id for char in "/\\"):
+    if not galaxy_id or galaxy_id in {".", ".."} or any(char in galaxy_id for char in "/\\"):
         raise HTTPException(status_code=422, detail="星系 ID 无效")
-    stamp = now()
-    with connect() as conn:
-        target_row = conn.execute(
-            "SELECT is_deleted FROM galaxy_targets WHERE project_id=? AND galaxy_id=?",
-            (project_id, galaxy_id),
-        ).fetchone()
-        if target_row and target_row["is_deleted"]:
-            raise HTTPException(status_code=409, detail="该星系记录已删除，不能直接覆盖；请先恢复记录")
-        existing = conn.execute(
-            "SELECT MAX(version_index) AS v FROM source_versions WHERE project_id=? AND galaxy_id=?",
-            (project_id, galaxy_id),
-        ).fetchone()
-        version_index = int(existing["v"] or 0) + 1
-        source_version_id = f"SOURCE-V{version_index:03d}"
-        conn.execute(
-            """INSERT INTO galaxy_targets(project_id,galaxy_id,display_name,data_type,created_at,updated_at)
-               VALUES(?,?,?,?,?,?) ON CONFLICT(project_id,galaxy_id) DO UPDATE SET display_name=excluded.display_name,updated_at=excluded.updated_at""",
-            (project_id, galaxy_id, display_name.strip() or galaxy_id, "single_band", stamp, stamp),
-        )
-    source_dir = target_root(project, user, galaxy_id) / "source_versions" / source_version_id
-    source_dir.mkdir(parents=True, exist_ok=False)
-    saved: list[dict[str, Any]] = []
-    for upload in files:
-        name = safe_name(upload.filename or "")
-        destination = source_dir / name
-        size = 0
-        with destination.open("wb") as handle:
-            while chunk := await upload.read(1024 * 1024):
-                size += len(chunk)
-                handle.write(chunk)
-        saved.append({"name": name, "size": size, "path": str(destination)})
-    preview = render_source_preview(source_dir)
-    if preview["path"]:
-        preview_path = Path(preview["path"])
-        saved.append({"name": preview_path.name, "size": preview_path.stat().st_size, "path": str(preview_path)})
-    with connect() as conn:
-        conn.execute(
-            """INSERT INTO source_versions(
-                   source_version_id,project_id,galaxy_id,version_index,band,storage_dir,
-                   files_json,created_by,created_at,thumbnail_path,thumbnail_status,thumbnail_error
-               ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (source_version_id + "-" + project_id + "-" + galaxy_id, project_id, galaxy_id,
-             version_index, band, str(source_dir), json_value(saved), user["user_id"], stamp,
-             preview["path"] or None, preview["status"], preview["error"] or None),
-        )
-        full_source_id = source_version_id + "-" + project_id + "-" + galaxy_id
-        conn.execute(
-            "UPDATE galaxy_targets SET current_source_version_id=?,updated_at=? WHERE project_id=? AND galaxy_id=?",
-            (full_source_id, stamp, project_id, galaxy_id),
-        )
-        conn.execute("UPDATE projects SET updated_at=? WHERE project_id=?", (stamp, project_id))
+    with tempfile.TemporaryDirectory(prefix="galaxy-upload-") as staged, ExitStack() as cleanup:
+        staged_dir = Path(staged)
+        for upload in files:
+            name = safe_name(upload.filename or "")
+            destination = staged_dir / name
+            if destination.exists():
+                raise HTTPException(status_code=409, detail=f"本次上传的文件名重复：{name}")
+            with destination.open("wb") as handle:
+                while chunk := await upload.read(1024 * 1024):
+                    handle.write(chunk)
+        with connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            full_source_id, saved = store_source_version(
+                conn, cleanup, project, user, galaxy_id, staged_dir,
+                display_name=display_name.strip() or galaxy_id, data_type="single_band",
+                band=band, allow_new_version=True,
+            )
+            conn.execute("UPDATE projects SET updated_at=? WHERE project_id=?", (now(), project_id))
+        cleanup.pop_all()
     return {
         "status": "success",
         "galaxy_id": galaxy_id,
@@ -1679,15 +1702,52 @@ async def upload_target(
     }
 
 
+def source_generation(conn: sqlite3.Connection, source_id: str | None) -> int:
+    row = conn.execute(
+        "SELECT source_generation FROM source_versions WHERE source_version_id=?", (source_id,),
+    ).fetchone()
+    return row["source_generation"] if row else 1
+
+
+def require_current_source(conn: sqlite3.Connection, project_id: str, galaxy_id: str, source_id: str | None) -> None:
+    target = conn.execute(
+        "SELECT source_generation FROM galaxy_targets WHERE project_id=? AND galaxy_id=? AND is_deleted=0",
+        (project_id, galaxy_id),
+    ).fetchone()
+    if not target or not source_id or target["source_generation"] != source_generation(conn, source_id):
+        raise HTTPException(status_code=409, detail=f"{galaxy_id} 的源数据已删除或替换，历史拟合仅供查看")
+
+
 @app.get("/api/projects/{project_id}/targets/{galaxy_id}/history")
-def history(project_id: str, galaxy_id: str, user: dict[str, Any] = Depends(workspace_user)) -> dict[str, Any]:
+def history(
+    project_id: str, galaxy_id: str, user: dict[str, Any] = Depends(workspace_user),
+    source_version_id: str | None = None,
+) -> dict[str, Any]:
     project = accessible_project(project_id, user["user_id"])
     with connect() as conn:
         target = conn.execute("SELECT * FROM galaxy_targets WHERE project_id=? AND galaxy_id=?", (project_id, galaxy_id)).fetchone()
-        rows = conn.execute(
-            "SELECT * FROM result_nodes WHERE project_id=? AND galaxy_id=? AND is_deleted=0 ORDER BY round_index,created_at",
-            (project_id, galaxy_id),
-        ).fetchall()
+        if not target or (target["is_deleted"] and project["access_role"] != "owner"):
+            raise HTTPException(status_code=404, detail="目标不存在")
+        target = dict(target)
+        generation = target["source_generation"]
+        if source_version_id:
+            source = conn.execute(
+                """SELECT source_generation FROM source_versions
+                   WHERE source_version_id=? AND project_id=? AND galaxy_id=?""",
+                (source_version_id, project_id, galaxy_id),
+            ).fetchone()
+            if not source or (source["source_generation"] != generation and project["access_role"] != "owner"):
+                raise HTTPException(status_code=404, detail="源数据不存在")
+            if source["source_generation"] != generation:
+                target["accepted_node_id"] = None
+            generation = source["source_generation"]
+            target["current_source_version_id"] = source_version_id
+        node_query = """SELECT n.* FROM result_nodes n LEFT JOIN source_versions s
+                        ON s.source_version_id=n.source_version_id
+                        WHERE n.project_id=? AND n.galaxy_id=? AND n.is_deleted=0
+                        AND COALESCE(s.source_generation,1)=? ORDER BY n.round_index,n.created_at"""
+        node_params = (project_id, galaxy_id, generation)
+        rows = conn.execute(node_query, node_params).fetchall()
         ai_recommended_node_ids = {
             str(row["ai_selected_node_id"])
             for row in conn.execute(
@@ -1714,14 +1774,7 @@ def history(project_id: str, galaxy_id: str, user: dict[str, Any] = Depends(work
                 summary.get("bic_eff") is None and summary.get("bic") is None
             ):
                 recover_node_output_metadata(conn, row["node_id"])
-        rows = conn.execute(
-            "SELECT * FROM result_nodes WHERE project_id=? AND galaxy_id=? AND is_deleted=0 ORDER BY round_index,created_at",
-            (project_id, galaxy_id),
-        ).fetchall()
-    if not target:
-        raise HTTPException(status_code=404, detail="目标不存在")
-    if target["is_deleted"] and project["access_role"] != "owner":
-        raise HTTPException(status_code=404, detail="目标不存在")
+        rows = conn.execute(node_query, node_params).fetchall()
     with connect() as conn:
         nodes = [public_node_with_instruction(conn, dict(row)) for row in rows]
         decorate_node_display_ids(conn, project_id, galaxy_id, nodes)
@@ -1747,6 +1800,7 @@ def delete_target(
 
     owned_project(project_id, user["user_id"])
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         target = conn.execute(
             "SELECT * FROM galaxy_targets WHERE project_id=? AND galaxy_id=?",
             (project_id, galaxy_id),
@@ -1922,6 +1976,16 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
     client_request_id = (body.request_id or "").strip()
     request_key = f"client:{client_request_id}" if client_request_id else f"auto:{fingerprint}"
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not client_request_id:
+            source_ids = conn.execute(
+                f"""SELECT current_source_version_id FROM galaxy_targets
+                    WHERE project_id=? AND is_deleted=0 AND galaxy_id IN ({','.join('?' for _ in unique_targets)})
+                    ORDER BY galaxy_id""",
+                (body.project_id, *unique_targets),
+            )
+            source_fingerprint = hashlib.sha256(json_value([row[0] for row in source_ids]).encode()).hexdigest()
+            request_key = f"{request_key}:{source_fingerprint}"
         reserved = conn.execute(
             """INSERT OR IGNORE INTO fit_task_requests(
                    owner_id,request_key,request_fingerprint,fit_task_id,created_at
@@ -1953,6 +2017,20 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
                        WHERE owner_id=? AND request_key=?""",
                     (fingerprint, fit_task_id, stamp, user["user_id"], request_key),
                 )
+        if body.source_fit_task_id:
+            parent_task = conn.execute(
+                "SELECT 1 FROM fit_tasks WHERE fit_task_id=? AND owner_id=? AND project_id=?",
+                (body.source_fit_task_id, user["user_id"], body.project_id),
+            ).fetchone()
+            if not parent_task:
+                raise HTTPException(status_code=404, detail="原拟合任务不存在")
+            root_id, group_ids = fit_task_group_ids(conn, body.source_fit_task_id)
+            require_visible_fit_group(conn, root_id)
+            for parent_target in latest_group_targets(conn, group_ids):
+                if parent_target["galaxy_id"] in unique_targets:
+                    require_current_source(
+                        conn, body.project_id, parent_target["galaxy_id"], parent_target["source_version_id"],
+                    )
         rows = conn.execute(
             f"SELECT * FROM galaxy_targets WHERE project_id=? AND is_deleted=0 AND galaxy_id IN ({','.join('?' for _ in unique_targets)})",
             (body.project_id, *unique_targets),
@@ -2534,6 +2612,39 @@ def latest_group_targets(conn, group_ids: list[str]) -> list[dict[str, Any]]:
     return list(latest.values())
 
 
+def require_visible_fit_group(conn: sqlite3.Connection, root_id: str) -> None:
+    if conn.execute("SELECT 1 FROM deleted_fit_tasks WHERE fit_task_id=?", (root_id,)).fetchone():
+        raise HTTPException(status_code=409, detail="该拟合任务已删除，历史结果仅供查看")
+
+
+def unfinished_fit_count(conn: sqlite3.Connection, group_ids: list[str]) -> int:
+    return conn.execute(
+        f"""SELECT COUNT(*) FROM fit_task_targets WHERE fit_task_id IN ({','.join('?' for _ in group_ids)})
+            AND fitting_status NOT IN ('Cancelled','Failed','Success')""",
+        group_ids,
+    ).fetchone()[0]
+
+
+@app.delete("/api/fit-tasks/{fit_task_id}")
+def delete_fit_task(fit_task_id: str, user: dict[str, Any] = Depends(workspace_user)) -> dict[str, str]:
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute(
+            "SELECT 1 FROM fit_tasks WHERE fit_task_id=? AND owner_id=?", (fit_task_id, user["user_id"]),
+        ).fetchone():
+            raise HTTPException(status_code=404, detail="任务不存在")
+        root_id, group_ids = fit_task_group_ids(conn, fit_task_id)
+        latest = latest_group_targets(conn, group_ids)
+        if unfinished_fit_count(conn, group_ids) or not any(item["fitting_status"] == "Cancelled" for item in latest):
+            raise HTTPException(status_code=409, detail="只有包含已停止目标且所有执行均已结束的任务可以删除")
+        stamp = now()
+        conn.executemany(
+            "INSERT OR IGNORE INTO deleted_fit_tasks VALUES (?,?,?)",
+            [(task_id, user["user_id"], stamp) for task_id in group_ids],
+        )
+    return {"status": "success", "fit_task_id": root_id}
+
+
 @app.get("/api/fit-tasks")
 def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends(workspace_user)) -> list[dict[str, Any]]:
     params: list[Any] = [user["user_id"]]
@@ -2551,9 +2662,12 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
             params,
         ).fetchall()
         attempts = {row["fit_task_id"]: dict(row) for row in rows}
+        deleted_groups = {row[0] for row in conn.execute("SELECT fit_task_id FROM deleted_fit_tasks")}
         grouped: dict[str, list[dict[str, Any]]] = {}
         for attempt in attempts.values():
             root_id = fit_task_root_id(conn, attempt["fit_task_id"])
+            if root_id in deleted_groups:
+                continue
             grouped.setdefault(root_id, []).append(attempt)
 
         tasks: list[dict[str, Any]] = []
@@ -2563,7 +2677,8 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
             group_ids = [item["fit_task_id"] for item in group_attempts]
             latest_targets = latest_group_targets(conn, group_ids)
             states = [target["fitting_status"] for target in latest_targets]
-            if any(state in {"Pending", "Running", "CancelRequested"} for state in states):
+            unfinished = unfinished_fit_count(conn, group_ids)
+            if unfinished:
                 group_status = "Running"
             elif states and all(state == "Success" for state in states):
                 group_status = "Completed"
@@ -2616,7 +2731,8 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
                     "success_count": sum(target["fitting_status"] == "Success" for target in latest_targets),
                     "failed_count": len(failures),
                     "cancelled_count": sum(target["fitting_status"] == "Cancelled" for target in latest_targets),
-                    "active_count": sum(target["fitting_status"] in ACTIVE_FIT_STATES for target in latest_targets),
+                    "active_count": unfinished,
+                    "can_delete": "Cancelled" in states and not unfinished,
                     "accept_count": review_counts.get("Accept", 0),
                     "refine_count": review_counts.get("Refine", 0),
                     "unreviewed_count": review_counts.get("Unreviewed", 0),
@@ -2659,6 +2775,9 @@ def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
         if not requested_task:
             raise HTTPException(status_code=404, detail="任务不存在")
         root_id, group_ids = fit_task_group_ids(conn, fit_task_id)
+        group_deleted = bool(conn.execute(
+            "SELECT 1 FROM deleted_fit_tasks WHERE fit_task_id=?", (root_id,),
+        ).fetchone())
         task = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (root_id,)).fetchone() or requested_task
         conversation = ensure_task_conversation(conn, root_id, user["user_id"])
         latest_targets = latest_group_targets(conn, group_ids)
@@ -2669,10 +2788,13 @@ def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
         targets_out = []
         for item in sorted(latest_targets, key=lambda value: value["galaxy_id"]):
             target = conn.execute(
-                "SELECT display_name FROM galaxy_targets WHERE project_id=? AND galaxy_id=?",
+                "SELECT display_name,is_deleted,source_generation FROM galaxy_targets WHERE project_id=? AND galaxy_id=?",
                 (task["project_id"], item["galaxy_id"]),
             ).fetchone()
-            item["display_name"] = target["display_name"] if target else item["galaxy_id"]
+            generation = source_generation(conn, item["source_version_id"])
+            replaced = not target or target["source_generation"] != generation
+            item["display_name"] = item["galaxy_id"] if replaced else target["display_name"]
+            item["read_only"] = group_deleted or replaced or bool(target["is_deleted"])
             review = reviews.get(item["galaxy_id"], {})
             for key in (
                 "review_result_node_id", "selection_source", "review_status", "accepted_node_id",
@@ -2688,11 +2810,11 @@ def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
             # changing the selected review result.  Selection is committed by
             # the explicit "set best node" action.
             node_rows = conn.execute(
-                """SELECT * FROM result_nodes
-                   WHERE project_id=? AND galaxy_id=? AND is_deleted=0
-                     AND fitting_status='Success'
-                   ORDER BY round_index,child_index,created_at,node_id""",
-                (task["project_id"], item["galaxy_id"]),
+                """SELECT n.* FROM result_nodes n LEFT JOIN source_versions s ON s.source_version_id=n.source_version_id
+                   WHERE n.project_id=? AND n.galaxy_id=? AND n.is_deleted=0
+                     AND n.fitting_status='Success' AND COALESCE(s.source_generation,1)=?
+                   ORDER BY n.round_index,n.child_index,n.created_at,n.node_id""",
+                (task["project_id"], item["galaxy_id"], generation),
             ).fetchall()
             item["nodes"] = []
             for node_row_item in node_rows:
@@ -3316,7 +3438,9 @@ async def stream_user_fit_status(
         while not await request.is_disconnected():
             with connect() as conn:
                 task_rows = conn.execute(
-                    "SELECT fit_task_id,task_status,updated_at FROM fit_tasks WHERE owner_id=? ORDER BY fit_task_id",
+                    """SELECT ft.fit_task_id,ft.task_status,ft.updated_at,d.deleted_at
+                       FROM fit_tasks ft LEFT JOIN deleted_fit_tasks d ON d.fit_task_id=ft.fit_task_id
+                       WHERE ft.owner_id=? ORDER BY ft.fit_task_id""",
                     (user["user_id"],),
                 ).fetchall()
                 target_rows = conn.execute(
@@ -3390,10 +3514,12 @@ def stop_fit_task(
         if not requested:
             raise HTTPException(status_code=404, detail="拟合任务不存在")
         _root_id, group_ids = fit_task_group_ids(conn, fit_task_id)
-        targets = [
-            target for target in latest_group_targets(conn, group_ids)
-            if target["fitting_status"] in ACTIVE_FIT_STATES
-        ]
+        targets = conn.execute(
+            f"""SELECT galaxy_id,fit_task_target_id FROM fit_task_targets
+                WHERE fit_task_id IN ({','.join('?' for _ in group_ids)})
+                AND fitting_status IN ('Pending','Running','CancelRequested')""",
+            group_ids,
+        ).fetchall()
     if not targets:
         raise HTTPException(status_code=409, detail="该任务没有正在运行或等待中的目标")
     results = []
@@ -3445,6 +3571,7 @@ def retry_failed_fit_task(
     new_task_id = uid("TASK")
     stamp = now()
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         requested = conn.execute(
             "SELECT * FROM fit_tasks WHERE fit_task_id=? AND owner_id=?",
             (fit_task_id, user["user_id"]),
@@ -3452,6 +3579,7 @@ def retry_failed_fit_task(
         if not requested:
             raise HTTPException(status_code=404, detail="任务不存在")
         root_id, group_ids = fit_task_group_ids(conn, fit_task_id)
+        require_visible_fit_group(conn, root_id)
         original = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (root_id,)).fetchone() or requested
         failed_targets = [
             target for target in latest_group_targets(conn, group_ids)
@@ -3459,6 +3587,8 @@ def retry_failed_fit_task(
         ]
         if not failed_targets:
             raise HTTPException(status_code=409, detail="该任务没有可重新拟合的失败目标")
+        for target in failed_targets:
+            require_current_source(conn, original["project_id"], target["galaxy_id"], target["source_version_id"])
         project = owned_project(original["project_id"], user["user_id"])
         retry_index = len(group_ids)
         conn.execute(
@@ -3585,6 +3715,7 @@ def refit_review_targets(
     new_task_id = uid("TASK")
     stamp = now()
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         requested = conn.execute(
             "SELECT * FROM fit_tasks WHERE fit_task_id=? AND owner_id=?",
             (fit_task_id, user["user_id"]),
@@ -3592,6 +3723,7 @@ def refit_review_targets(
         if not requested:
             raise HTTPException(status_code=404, detail="任务不存在")
         root_id, group_ids = fit_task_group_ids(conn, fit_task_id)
+        require_visible_fit_group(conn, root_id)
         root = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (root_id,)).fetchone() or requested
         project = owned_project(root["project_id"], user["user_id"])
         requested_ids = set(body.galaxy_ids or [])
@@ -3612,7 +3744,11 @@ def refit_review_targets(
         if not reviews:
             raise HTTPException(status_code=409, detail="当前任务没有可重新拟合的 Refine 目标")
         placeholders = ",".join("?" for _ in group_ids)
+        latest_sources = {item["galaxy_id"]: item["source_version_id"] for item in latest_group_targets(conn, group_ids)}
         for review in reviews:
+            require_current_source(
+                conn, root["project_id"], review["galaxy_id"], latest_sources.get(review["galaxy_id"]),
+            )
             active = conn.execute(
                 f"""SELECT 1 FROM fit_task_targets
                     WHERE fit_task_id IN ({placeholders}) AND galaxy_id=?
@@ -3649,6 +3785,7 @@ def refit_review_targets(
             ).fetchone()
             if not base_node:
                 raise HTTPException(status_code=409, detail=f"{review['galaxy_id']} 的 Refine 参考节点不存在")
+            require_current_source(conn, root["project_id"], review["galaxy_id"], base_node["source_version_id"])
             instruction = review_refit_instruction(
                 conn, review["conversation_id"], review["galaxy_id"], base_node_id,
                 (body.refine_instructions or {}).get(review["galaxy_id"], "")
@@ -3691,10 +3828,12 @@ def refit_review_targets(
 @app.post("/api/fit-tasks/{fit_task_id}/targets/{galaxy_id}/select-node")
 def select_review_node(fit_task_id: str, galaxy_id: str, body: ReviewNodeIn, user: dict[str, Any] = Depends(workspace_user)) -> dict[str, str]:
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         task = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=? AND owner_id=?", (fit_task_id, user["user_id"])).fetchone()
-        node = conn.execute("SELECT * FROM result_nodes WHERE node_id=? AND project_id=? AND galaxy_id=? AND fitting_status='Success'", (body.node_id, task["project_id"] if task else "", galaxy_id)).fetchone()
+        node = conn.execute("SELECT * FROM result_nodes WHERE node_id=? AND project_id=? AND galaxy_id=? AND is_deleted=0 AND fitting_status='Success'", (body.node_id, task["project_id"] if task else "", galaxy_id)).fetchone()
         if not task or not node:
             raise HTTPException(status_code=404, detail="任务或节点不存在")
+        require_review_source(conn, fit_task_id, task["project_id"], galaxy_id, node["source_version_id"])
         stamp = now()
         conn.execute("UPDATE fit_task_reviews SET review_result_node_id=?,selection_source='human_override',review_status='Unreviewed',updated_at=? WHERE fit_task_id=? AND galaxy_id=?", (body.node_id, stamp, fit_task_id, galaxy_id))
         conn.execute("INSERT INTO review_events VALUES (?,?,?,?,?,?,?)", (uid("EVENT"), fit_task_id, galaxy_id, "node_selected", json_value({"node_id": body.node_id}), user["user_id"], stamp))
@@ -3707,25 +3846,39 @@ class ReviewDecisionIn(BaseModel):
     node_id: str | None = None
 
 
+def require_review_source(
+    conn: sqlite3.Connection, fit_task_id: str, project_id: str, galaxy_id: str, source_id: str,
+) -> None:
+    root_id, group_ids = fit_task_group_ids(conn, fit_task_id)
+    require_visible_fit_group(conn, root_id)
+    target = next((item for item in latest_group_targets(conn, group_ids) if item["galaxy_id"] == galaxy_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="审核目标不存在")
+    require_current_source(conn, project_id, galaxy_id, target["source_version_id"])
+    require_current_source(conn, project_id, galaxy_id, source_id)
+
+
 @app.post("/api/fit-tasks/{fit_task_id}/targets/{galaxy_id}/review")
 def decide_review(fit_task_id: str, galaxy_id: str, body: ReviewDecisionIn, user: dict[str, Any] = Depends(workspace_user)) -> dict[str, str]:
     decision = body.decision.capitalize()
     if decision not in {"Accept", "Refine"}:
         raise HTTPException(status_code=422, detail="decision 必须是 Accept 或 Refine")
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         task = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=? AND owner_id=?", (fit_task_id, user["user_id"])).fetchone()
         review = conn.execute("SELECT * FROM fit_task_reviews WHERE fit_task_id=? AND galaxy_id=?", (fit_task_id, galaxy_id)).fetchone()
         if not task or not review or not review["review_result_node_id"]:
             raise HTTPException(status_code=404, detail="审核记录不存在")
         node_id = (body.node_id or review["review_result_node_id"] or "").strip()
         selected_node = conn.execute(
-            """SELECT node_id FROM result_nodes
+            """SELECT node_id,source_version_id FROM result_nodes
                WHERE node_id=? AND project_id=? AND galaxy_id=?
                  AND fitting_status='Success' AND is_deleted=0""",
             (node_id, task["project_id"], galaxy_id),
         ).fetchone()
         if not selected_node:
             raise HTTPException(status_code=409, detail="所选 Refine/Accept 起点不是可用的成功节点")
+        require_review_source(conn, fit_task_id, task["project_id"], galaxy_id, selected_node["source_version_id"])
         stamp = now()
         conn.execute(
             """UPDATE fit_task_reviews SET review_result_node_id=?,selection_source='human_override',
@@ -4313,7 +4466,7 @@ def _export_snapshot(conn: sqlite3.Connection, project_id: str, galaxy_ids: list
     targets: list[dict[str, Any]] = []
     for galaxy_id in sorted(set(galaxy_ids)):
         target = conn.execute(
-            """SELECT galaxy_id,current_source_version_id,accepted_node_id,initial_fit_instruction,updated_at
+            """SELECT galaxy_id,current_source_version_id,accepted_node_id,initial_fit_instruction,updated_at,source_generation
                FROM galaxy_targets WHERE project_id=? AND galaxy_id=? AND is_deleted=0""",
             (project_id, galaxy_id),
         ).fetchone()
@@ -4329,8 +4482,10 @@ def _export_snapshot(conn: sqlite3.Connection, project_id: str, galaxy_ids: list
                       input_dir_file_list,output_dir_file_list,result_summary,created_at,updated_at
                FROM result_nodes
                WHERE project_id=? AND galaxy_id=? AND is_deleted=0
+                 AND COALESCE((SELECT source_generation FROM source_versions s
+                               WHERE s.source_version_id=result_nodes.source_version_id),1)=?
                ORDER BY created_at,node_id""",
-            (project_id, galaxy_id),
+            (project_id, galaxy_id, target["source_generation"]),
         ).fetchall()]
         targets.append({
             "galaxy_id": galaxy_id,
@@ -4402,13 +4557,14 @@ def _build_export_job(export_id: str) -> None:
                 )
                 archive.writestr(f"{project_dir}/README.txt", project_readme)
                 for galaxy_id in galaxy_ids:
+                    target_snapshot = snapshot_targets.get(galaxy_id, {})
                     target = conn.execute(
-                        "SELECT * FROM galaxy_targets WHERE project_id=? AND galaxy_id=? AND is_deleted=0",
-                        (project["project_id"], galaxy_id),
+                        """SELECT * FROM galaxy_targets WHERE project_id=? AND galaxy_id=?
+                           AND (is_deleted=0 OR ?)""",
+                        (project["project_id"], galaxy_id, bool(target_snapshot)),
                     ).fetchone()
                     if not target:
                         continue
-                    target_snapshot = snapshot_targets.get(galaxy_id, {})
                     galaxy_dir = f"{project_dir}/{_export_segment(galaxy_id, 'galaxy')}"
                     source_version_id = target_snapshot.get("current_source_version_id") or target["current_source_version_id"]
                     source = conn.execute(
@@ -4423,14 +4579,16 @@ def _build_export_job(export_id: str) -> None:
                     nodes = [dict(row) for row in conn.execute(
                         """SELECT * FROM result_nodes
                            WHERE project_id=? AND galaxy_id=? AND is_deleted=0
+                             AND COALESCE((SELECT source_generation FROM source_versions s
+                                           WHERE s.source_version_id=result_nodes.source_version_id),1)=?
                            ORDER BY created_at,node_id""",
-                        (project["project_id"], galaxy_id),
+                        (project["project_id"], galaxy_id, source_generation(conn, source_version_id)),
                     ).fetchall()]
                     snapshot_node_ids = {
                         str(item.get("node_id")) for item in target_snapshot.get("nodes", [])
                         if isinstance(item, dict) and item.get("node_id")
                     }
-                    if snapshot_node_ids:
+                    if "nodes" in target_snapshot:
                         nodes = [node for node in nodes if str(node["node_id"]) in snapshot_node_ids]
                     aliases = node_display_map(conn, project["project_id"], galaxy_id)
                     ai_ids = {
