@@ -119,3 +119,44 @@ def test_direct_upload_can_reuse_deleted_name(workspace):
         ).fetchone()
         assert row["source_generation"] == 2
         assert (Path(row["storage_dir"]) / "image.fits").read_bytes() == b"new data"
+
+
+def test_review_progress_counts_only_the_current_refit_execution(workspace):
+    app, owner = workspace
+    project = import_galaxy(app, owner, b"image")["project_id"]
+    root_id = create_task(app, owner, project)
+    with app.connect() as conn:
+        conn.execute("UPDATE fit_tasks SET created_at='2026-01-01T00:00:00Z' WHERE fit_task_id=?", (root_id,))
+        root_target_id = conn.execute(
+            "SELECT fit_task_target_id FROM fit_task_targets WHERE fit_task_id=?", (root_id,)
+        ).fetchone()[0]
+    app.complete_mock_target(root_target_id)
+    app.decide_review(root_id, "GALAXY_1", app.ReviewDecisionIn(decision="Refine"), owner)
+    refit_id = app.refit_review_targets(root_id, app.RefitReviewIn(), BackgroundTasks(), owner)["fit_task_id"]
+
+    with app.connect() as conn:
+        refit_node = conn.execute(
+            "SELECT node_id,round_index FROM result_nodes WHERE fit_task_id=?", (refit_id,)
+        ).fetchone()
+        assert refit_node["round_index"] == 2
+        conn.execute(
+            """UPDATE fit_task_targets SET fitting_status='Running',communication_task_id='refit-execution'
+               WHERE fit_task_id=?""",
+            (refit_id,),
+        )
+
+    target = app.fit_task_detail(root_id, owner)["targets"][0]
+    assert target["fit_task_id"] == refit_id
+    assert len(target["nodes"]) == 1
+    assert target["execution_current_round"] == 1
+    assert target["execution_completed_rounds"] == 0
+
+    app.fitting_callback({
+        "task_id": "refit-execution", "node_id": refit_node["node_id"],
+        "event": "fit_round_finished", "status": "success", "has_next_round": True,
+    })
+
+    target = app.fit_task_detail(root_id, owner)["targets"][0]
+    assert len(target["nodes"]) == 2
+    assert target["execution_current_round"] == 2
+    assert target["execution_completed_rounds"] == 1

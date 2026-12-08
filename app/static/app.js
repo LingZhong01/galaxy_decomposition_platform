@@ -254,10 +254,41 @@ async function refreshReviewWorkspace({manual=false}={}){
   const run=(async()=>{try{await loadReviewDetail({preserve:snapshot});requestAnimationFrame(()=>restoreReviewUi(snapshot));if(manual)toast('已刷新当前星系结果');return true}catch(err){markReviewUpdate(snapshot.galaxyId);if(manual)toast(err.message);else console.warn('SSE 终态刷新失败',err);return false}finally{if(button){button.disabled=false;button.classList.remove('refreshing')}}})();
   state.reviewRefreshPromise=run;try{return await run}finally{if(state.reviewRefreshPromise===run)state.reviewRefreshPromise=null}
 }
+function reviewExecutionProgressText(target){
+  if(target.fitting_status==='Pending')return '等待执行';
+  if(target.fitting_status==='CancelRequested')return '正在停止';
+  if(target.fitting_status==='Failed')return '拟合失败';
+  if(target.fitting_status==='Cancelled')return '拟合已停止';
+  if(target.execution_current_round)return `本次第 ${target.execution_current_round} 轮`;
+  if(target.execution_completed_rounds)return `本次已完成 ${target.execution_completed_rounds} 轮`;
+  return target.fitting_status==='Success'?'拟合成功':'正在执行拟合';
+}
 function connectTaskStatusStream(){
   if(!state.reviewTask||$('.view.active')?.id!=='view-review')return;if(state.taskStatusSource&&state.taskStatusStreamId===state.reviewTask&&state.taskStatusSource.readyState!==EventSource.CLOSED)return;
   closeTaskStatusStream();const taskId=state.reviewTask;state.taskStatusStreamId=taskId;const source=new EventSource(`/api/fit-tasks/${encodeURIComponent(taskId)}/status/stream`);state.taskStatusSource=source;
-  source.addEventListener('status',event=>{if(state.taskStatusSource!==source||state.reviewTask!==taskId)return;const payload=JSON.parse(event.data);const targets=state.reviewData?.targets||[];const previousStatuses=new Map(targets.map(target=>[target.galaxy_id,target.fitting_status]));const completed=(payload.targets||[]).filter(target=>['Success','Failed','Cancelled'].includes(target.fitting_status)&&previousStatuses.get(target.galaxy_id)!==target.fitting_status);(payload.targets||[]).forEach(update=>{const current=targets.find(target=>target.galaxy_id===update.galaxy_id);if(current)Object.assign(current,update)});completed.forEach(target=>notifyCurrentReviewUpdate(target.galaxy_id));if(completed.some(target=>target.galaxy_id===state.reviewTarget))renderTargetActivity();state.taskStatusRevision=payload.revision});
+  source.addEventListener('status',event=>{
+    if(state.taskStatusSource!==source||state.reviewTask!==taskId)return;
+    const payload=JSON.parse(event.data);
+    const targets=new Map((state.reviewData?.targets||[]).map(target=>[target.galaxy_id,target]));
+    for(const update of payload.targets||[]){
+      const target=targets.get(update.galaxy_id);
+      if(!target)continue;
+      const previousStatus=target.fitting_status;
+      Object.assign(target,update);
+      const row=$(`.review-target-item[data-target="${CSS.escape(target.galaxy_id)}"]`);
+      const caption=row?.querySelector('.review-target-caption');
+      const stillRunning=isActiveFitStatus(target.fitting_status);
+      const wasRunning=isActiveFitStatus(previousStatus);
+      if(caption&&(stillRunning||wasRunning))caption.textContent=reviewExecutionProgressText(target);
+      const badge=row?.querySelector('.tag');
+      if(badge&&previousStatus!==target.fitting_status)badge.outerHTML=statusTag(target.fitting_status);
+      if(['Success','Failed','Cancelled'].includes(target.fitting_status)&&previousStatus!==target.fitting_status){
+        notifyCurrentReviewUpdate(target.galaxy_id);
+        if(target.galaxy_id===state.reviewTarget)renderTargetActivity();
+      }
+    }
+    state.taskStatusRevision=payload.revision;
+  });
   source.onerror=()=>{if(state.taskStatusSource!==source||state.reviewTask!==taskId)return;source.close();state.taskStatusSource=null;setTimeout(()=>{if(state.reviewTask===taskId)connectTaskStatusStream()},2500)};
 }
 
@@ -286,7 +317,7 @@ async function loadReviewDetail(options={}){
   const reviewableCount=data.targets.filter(target=>!!target.node).length;$('#review-progress').textContent=`${reviewed} / ${reviewableCount} 已审核`;
   const stopButton=$('#workspace-stop-task');stopButton.classList.toggle('hidden',!active);stopButton.dataset.count=active;
   const retryButton=$('#workspace-retry-failed');retryButton.classList.toggle('hidden',!(fitCounts.Failed||0));retryButton.dataset.count=fitCounts.Failed||0;
-  $('#review-target-list').innerHTML=data.targets.map(target=>{const aiRecommended=!!target.node&&target.node.node_id===target.ai_selected_node_id;const status=target.fitting_status;const completedRounds=(target.nodes||[]).filter(node=>node.fitting_status==='Success').length;const nodeText=status==='Running'?`正在执行拟合${completedRounds?` · 已完成 ${completedRounds} 轮`:''}`:(target.node?.display_name?`第 ${target.node.display_name} 轮`:(status==='Failed'?'拟合失败':status==='Cancelled'?'拟合已停止':'等待执行'));const error=status==='Failed'&&target.error_message?`<small class="target-error-summary">${esc(target.error_message.slice(0,90))}</small>`:'';return `<button class="review-target-item ${state.reviewTarget===target.galaxy_id?'active':''}" data-target="${esc(target.galaxy_id)}"><span class="galaxy-thumb"></span><span class="grow"><b>${esc(target.display_name)}</b><small>${esc(nodeText)}${aiRecommended?' · ★ AI 推荐':''}</small>${error}</span>${statusTag(target.fitting_status==='Success'&&target.node?(target.review_status||'Unreviewed'):status)}</button>`}).join('');
+  $('#review-target-list').innerHTML=data.targets.map(target=>{const aiRecommended=!!target.node&&target.node.node_id===target.ai_selected_node_id;const status=target.fitting_status;const activeStatus=isActiveFitStatus(status);const nodeText=activeStatus?reviewExecutionProgressText(target):(target.node?.display_name?`第 ${target.node.display_name} 轮`:(status==='Failed'?'拟合失败':status==='Cancelled'?'拟合已停止':'等待执行'));const error=status==='Failed'&&target.error_message?`<small class="target-error-summary">${esc(target.error_message.slice(0,90))}</small>`:'';return `<button class="review-target-item ${state.reviewTarget===target.galaxy_id?'active':''}" data-target="${esc(target.galaxy_id)}"><span class="galaxy-thumb"></span><span class="grow"><b>${esc(target.display_name)}</b><small class="review-target-caption">${esc(nodeText)}${!activeStatus&&aiRecommended?' · ★ AI 推荐':''}</small>${error}</span>${statusTag(target.fitting_status==='Success'&&target.node?(target.review_status||'Unreviewed'):status)}</button>`}).join('');
   $$('.review-target-item').forEach(button=>button.onclick=()=>selectReviewTarget(button.dataset.target));
   const first=data.targets.find(target=>target.galaxy_id===state.reviewTarget)||data.targets.find(target=>target.node)||data.targets[0];
   if(first)await selectReviewTarget(first.galaxy_id,false);

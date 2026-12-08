@@ -2768,6 +2768,27 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
     return sorted(tasks, key=lambda item: item["latest_activity_at"], reverse=True)
 
 
+def fit_execution_progress(conn: sqlite3.Connection, targets: list[dict[str, Any]]) -> None:
+    """Attach progress for each target's current execution, relative to its starting node."""
+    if not targets:
+        return
+    placeholders = ",".join("?" for _ in targets)
+    rows = conn.execute(
+        f"""SELECT fit_task_target_id,
+                   COUNT(DISTINCT CASE WHEN is_deleted=0 AND fitting_status='Success' THEN round_index END) AS completed,
+                   MAX(CASE WHEN is_deleted=0 AND fitting_status IN ('Pending','Running') THEN round_index END)
+                       - MIN(round_index) + 1 AS current_round
+            FROM result_nodes WHERE fit_task_target_id IN ({placeholders})
+            GROUP BY fit_task_target_id""",
+        [target["fit_task_target_id"] for target in targets],
+    )
+    progress = {row["fit_task_target_id"]: row for row in rows}
+    for target in targets:
+        row = progress.get(target["fit_task_target_id"])
+        target["execution_completed_rounds"] = row["completed"] if row else 0
+        target["execution_current_round"] = row["current_round"] if row else None
+
+
 @app.get("/api/fit-tasks/{fit_task_id}")
 def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_user)) -> dict[str, Any]:
     with connect() as conn:
@@ -2781,6 +2802,7 @@ def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
         task = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (root_id,)).fetchone() or requested_task
         conversation = ensure_task_conversation(conn, root_id, user["user_id"])
         latest_targets = latest_group_targets(conn, group_ids)
+        fit_execution_progress(conn, latest_targets)
         reviews = {
             row["galaxy_id"]: dict(row)
             for row in conn.execute("SELECT * FROM fit_task_reviews WHERE fit_task_id=?", (root_id,)).fetchall()
@@ -3396,6 +3418,7 @@ async def stream_fit_task_status(
                     group_ids,
                 ).fetchall()
                 targets = latest_group_targets(conn, group_ids)
+                fit_execution_progress(conn, targets)
             payload = {
                 "fit_task_id": root_id,
                 "tasks": [dict(row) for row in task_rows],
@@ -3404,6 +3427,8 @@ async def stream_fit_task_status(
                         "galaxy_id": item["galaxy_id"],
                         "fitting_status": item.get("fitting_status"),
                         "communication_task_id": item.get("communication_task_id"),
+                        "execution_completed_rounds": item["execution_completed_rounds"],
+                        "execution_current_round": item["execution_current_round"],
                         "updated_at": item.get("updated_at"),
                     }
                     for item in targets
