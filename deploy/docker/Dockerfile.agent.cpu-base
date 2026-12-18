@@ -11,7 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN python -m pip install --no-cache-dir "networkx>=3,<4"
 
 WORKDIR /opt/app/communication-v4
-COPY communication/main.py communication/direct_fit_runner.py communication/google_service_account.py ./
+COPY communication/main.py communication/direct_fit_runner.py communication/google_service_account.py communication/model_bridge.py ./
 COPY mcp-main/src /opt/mcp/main/src
 COPY mcp-main/CLAUDE.md /opt/mcp/main/CLAUDE.md
 COPY mcp-restrict/src /opt/mcp/restrict/src

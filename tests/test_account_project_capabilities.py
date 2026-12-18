@@ -29,6 +29,44 @@ def expect_http_error(status_code, operation):
         raise AssertionError(f"expected HTTP {status_code}")
 
 
+def test_anthropic_fit_agent_probe_checks_tool_call(monkeypatch, tmp_path):
+    main = load_isolated_app(monkeypatch, tmp_path)
+    profile = {
+        "api_format": "anthropic",
+        "base_url": "https://fit.example.com/apps/anthropic",
+        "api_key": "test-key",
+        "model_name": "test-model",
+    }
+    requests = []
+
+    class Response:
+        status = 200
+        content = [{"type": "tool_use", "name": "check_connection", "input": {}}]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, limit):
+            return json.dumps({"content": self.content}).encode()
+
+    def respond(request, timeout):
+        assert request.full_url == "https://fit.example.com/apps/anthropic/v1/messages"
+        requests.append(json.loads(request.data))
+        return Response()
+
+    monkeypatch.setattr(main, "urlopen", respond)
+    assert main.test_model_profile("fit_agent", profile)["tool_call_verified"] is True
+    assert requests[-1]["tools"][0]["name"] == "check_connection"
+
+    Response.content = [{"type": "text", "text": "OK"}]
+    expect_http_error(502, lambda: main.test_model_profile("fit_agent", profile))
+    assert main.test_model_profile("review_chat", profile)["tool_call_verified"] is False
+    assert "tools" not in requests[-1]
+
+
 def test_project_membership_and_user_selected_model_apis(monkeypatch, tmp_path):
     main = load_isolated_app(monkeypatch, tmp_path)
 
@@ -134,19 +172,18 @@ def test_project_membership_and_user_selected_model_apis(monkeypatch, tmp_path):
     remaining = {item["purpose"]: item for item in main.get_model_settings(owner)}
     assert remaining["fit_agent"]["has_api_key"] is True
     assert remaining["review_chat"]["has_api_key"] is True
-    expect_http_error(
-        422,
-        lambda: main.save_model_setting(
-            "fit_agent",
-            main.ModelSettingIn(
-                api_format="openai",
-                base_url="https://api.openai.com/v1",
-                api_key="not-used",
-                model_name="gpt-test",
-            ),
-            owner,
+    openai_fit = main.save_model_setting(
+        "fit_agent",
+        main.ModelSettingIn(
+            api_format="openai",
+            base_url="https://api.openai.com/v1/chat/completions",
+            api_key="not-used",
+            model_name="gpt-test",
         ),
+        owner,
     )
+    assert openai_fit["api_format"] == "openai"
+    assert main.model_profile_for_user(owner["user_id"], "fit_agent")["base_url"] == "https://api.openai.com/v1"
 
     # Older platform clients did not send api_format. They continue to use
     # the declared default for the selected purpose.

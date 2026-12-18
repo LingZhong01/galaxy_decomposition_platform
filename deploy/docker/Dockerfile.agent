@@ -24,7 +24,7 @@ RUN python -m pip install --no-cache-dir -r requirements.txt \
        "scipy>=1.10,<2" "photutils>=1.8" "networkx>=3" \
        "pandas>=3,<4" "tqdm>=4.66" "cryptography>=38,<46"
 
-COPY --from=communication_source /main.py /direct_fit_runner.py /google_service_account.py ./
+COPY --from=communication_source /main.py /direct_fit_runner.py /google_service_account.py /model_bridge.py ./
 COPY --from=mcp_main_source /src /opt/mcp/main/src
 COPY --from=mcp_main_source /CLAUDE.md /opt/mcp/main/CLAUDE.md
 COPY --from=mcp_restrict_source /src /opt/mcp/restrict/src

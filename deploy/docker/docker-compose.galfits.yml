@@ -1,0 +1,27 @@
+services:
+  platform:
+    environment:
+      SINGLE_BAND_ONLY: "false"
+
+  agent-runtime:
+    image: astro-workbench-agent-galfits:${ASTRO_IMAGE_TAG:-4.1.0}
+    environment:
+      SINGLE_BAND_ONLY: "false"
+      GALAXY_MCP_VARIANT: restrict
+      DIRECT_GALFITS_PYTHON: /opt/galfits/venv/bin/python
+      MAX_CONCURRENT_CODEX_WORKERS: "1"
+      JAX_PLATFORMS: cpu
+    volumes:
+      - type: bind
+        source: ${GALFITS_DATA_DIR:?Set GALFITS_DATA_DIR to the directory containing templates}
+        target: /opt/galfits/data
+        read_only: true
+        bind:
+          create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

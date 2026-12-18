@@ -39,6 +39,7 @@ from .model_settings import (
     public_setting,
 )
 from .source_preview import render_source_preview
+from .multiband_preview import render_multiband_preview
 from .google_service_account import (
     service_account_access_token,
     vertex_model_name,
@@ -268,6 +269,27 @@ def zip_galaxy_layout(file_members: list[zipfile.ZipInfo]) -> tuple[int, list[st
     return root_offset, galaxy_ids
 
 
+def multiband_fits_name(name: str) -> bool:
+    return bool(re.search(r"\.(fits?|fts)(\.gz)?$", name, re.IGNORECASE))
+
+
+def multiband_zip_layout(file_members: list[zipfile.ZipInfo]) -> tuple[int, list[str]]:
+    """Find the galaxy directory that holds each uploaded .lyric file."""
+    paths = [Path(member.filename.replace("\\", "/")) for member in file_members]
+    lyrics = [path for path in paths if path.suffix.lower() == ".lyric" and len(path.parts) >= 2]
+    offsets = {len(path.parts) - 2 for path in lyrics}
+    if len(offsets) != 1:
+        raise HTTPException(status_code=422, detail="多波段 ZIP 中每个 GalaxyID 目录需要一份 .lyric，目录层级须一致")
+    root_offset = offsets.pop()
+    galaxy_ids = {path.parts[root_offset] for path in lyrics}
+    for path in paths:
+        if multiband_fits_name(path.name) and (
+            len(path.parts) <= root_offset + 1 or path.parts[root_offset] not in galaxy_ids
+        ):
+            raise HTTPException(status_code=422, detail=f"{path} 所在的 GalaxyID 目录缺少 .lyric")
+    return root_offset, sorted(galaxy_ids)
+
+
 def read_galaxy_structure(galaxy_dir: Path, galaxy_id: str) -> str:
     """Read an optional per-galaxy initial fitting instruction from an upload."""
     structure_path = galaxy_dir / GALAXY_STRUCTURE_FILENAME
@@ -301,6 +323,52 @@ def read_galaxy_structure(galaxy_dir: Path, galaxy_id: str) -> str:
             detail=f"{galaxy_id}/{GALAXY_STRUCTURE_FILENAME} 内容不能超过 {MAX_TARGET_INSTRUCTION_CHARS} 个字符",
         )
     return content
+
+
+MULTIBAND_RESUME_FILENAME = "initial_parameters.gssummary"
+
+
+def validate_multiband_source(galaxy_dir: Path, galaxy_id: str) -> None:
+    """Validate the inputs that will be resolved by basename in the worker."""
+    files = sorted(path for path in galaxy_dir.rglob("*") if path.is_file())
+    lyrics = [path for path in files if path.suffix.lower() == ".lyric"]
+    if len(lyrics) != 1:
+        raise HTTPException(status_code=422, detail=f"{galaxy_id} 必须包含且仅包含一份 .lyric")
+    try:
+        lines = lyrics[0].read_text(encoding="utf-8-sig").splitlines()
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=422, detail=f"{galaxy_id} 的 .lyric 必须使用 UTF-8 编码") from exc
+    counts: dict[str, int] = {}
+    for path in files:
+        counts[path.name] = counts.get(path.name, 0) + 1
+    bands: dict[str, str] = {}
+    inputs: dict[str, set[str]] = {}
+    for line in lines:
+        field = re.match(r"^\s*I([A-Za-z]+)([12346])\)\s*(.*)", line)
+        if not field:
+            continue
+        slot, number, value = field.groups()
+        if number == "2":
+            band = value.split("#", 1)[0].strip().strip("\"'")
+            if not re.fullmatch(r"[A-Za-z0-9_]+", band):
+                raise HTTPException(status_code=422, detail=f"{galaxy_id} 的 I{slot}2 波段名称无效")
+            bands[slot] = band
+            continue
+        entry = re.match(r"\[\s*([^,\]]*)\s*,\s*\d+\s*(?:,\s*[^\],]+)?\]", value)
+        if not entry:
+            raise HTTPException(status_code=422, detail=f"{galaxy_id} 的 I{slot}{number} 必须使用 [文件, HDU] 格式")
+        raw_path = entry[1].strip().strip("\"'")
+        if raw_path.casefold() in {"", "none", "null", "nil", "0"} and number in {"3", "6"}:
+            continue
+        name = raw_path.replace("\\", "/").rsplit("/", 1)[-1]
+        if counts.get(name) != 1 or not multiband_fits_name(name):
+            reason = "文件名重复" if counts.get(name, 0) > 1 else "缺少 FITS 文件"
+            raise HTTPException(status_code=422, detail=f"{galaxy_id} 的 I{slot}{number} {reason}（{name}）")
+        inputs.setdefault(slot, set()).add(number)
+    if len({band for band in bands.values() if band}) < 2:
+        raise HTTPException(status_code=422, detail=f"{galaxy_id} 的 .lyric 至少需要两个波段")
+    if set(inputs) != set(bands) or any(not {"1", "4"} <= fields for fields in inputs.values()):
+        raise HTTPException(status_code=422, detail=f"{galaxy_id} 的每个波段都需要图像和 PSF")
 
 
 def normalize_fit_summary(value: Any) -> dict[str, Any]:
@@ -493,7 +561,14 @@ def decorate_node_display_ids(
 
 
 def node_preview(node: dict[str, Any]) -> str | None:
-    for item in node.get("output_dir_file_list", []):
+    files = node.get("output_dir_file_list", [])
+    if node.get("data_type") == "multi_band":
+        preview = next((item for item in files if item.get("name") in {
+            "all_bands_comparison.png", "all_bands_comparisonimage_fit.png",
+        }), None)
+        if preview:
+            return preview.get("url") or (node_artifact_url(node, preview) if preview.get("path") else None)
+    for item in files:
         if item.get("type") == "fit_image" or str(item.get("name", "")).lower().endswith((".png", ".jpg", ".jpeg", ".svg")):
             return item.get("url") or (node_artifact_url(node, item) if item.get("path") else None)
     return None
@@ -505,14 +580,17 @@ def target_payload(row: Any, access_role: str | None = None) -> dict[str, Any]:
         result["access_role"] = access_role
     thumbnail_path = result.get("thumbnail_path")
     source_version_id = result.get("current_source_version_id")
-    result["thumbnail_url"] = (
-        (
-            f"/api/projects/{quote(str(result['project_id']))}/targets/{quote(str(result['galaxy_id']))}"
-            f"/sources/{quote(str(source_version_id))}/artifacts/{artifact_id(str(source_version_id), str(thumbnail_path))}"
+    result["thumbnail_url"] = None
+    if source_version_id:
+        source_url = (
+            f"/api/projects/{quote(str(result['project_id']), safe='')}"
+            f"/targets/{quote(str(result['galaxy_id']), safe='')}"
+            f"/sources/{quote(str(source_version_id), safe='')}"
         )
-        if thumbnail_path and source_version_id and Path(thumbnail_path).is_file()
-        else None
-    )
+        if result.get("data_type") == "multi_band":
+            result["thumbnail_url"] = f"{source_url}/galfits-preview"
+        elif thumbnail_path and Path(thumbnail_path).is_file():
+            result["thumbnail_url"] = f"{source_url}/artifacts/{artifact_id(str(source_version_id), str(thumbnail_path))}"
     result.pop("thumbnail_path", None)
     return result
 
@@ -530,8 +608,12 @@ def artifact_record(path_value: str) -> dict[str, str]:
         artifact_type = "working_note"
     elif "analysis" in lowered and suffix in {".md", ".txt", ".json"}:
         artifact_type = "agent_analysis"
-    elif "summary" in lowered and suffix in {".md", ".txt", ".json", ".gssummary"}:
+    elif lowered == MULTIBAND_RESUME_FILENAME:
+        artifact_type = "config"
+    elif suffix == ".gssummary" or ("summary" in lowered and suffix in {".md", ".txt", ".json"}):
         artifact_type = "summary"
+    elif lowered == GALAXY_STRUCTURE_FILENAME:
+        artifact_type = "fit_instruction"
     elif suffix in {".feedme", ".lyric"}:
         artifact_type = "config"
     elif suffix in {".con", ".cons", ".constrain", ".prior"}:
@@ -761,6 +843,8 @@ def normalize_model_base_url(value: str, api_format: str) -> str:
     suffix = "/v1/messages" if api_format == "anthropic" else "/chat/completions" if api_format == "openai" else ""
     if suffix and value.endswith(suffix):
         value = value[: -len(suffix)].rstrip("/")
+    if api_format == "openai" and value == "https://api.openai.com":
+        value += "/v1"
     if api_format == "gemini":
         # Store the Gemini API root consistently. Both the native REST test
         # adapter and the MCP OpenAI-compatibility adapter derive their own
@@ -804,6 +888,7 @@ def model_profile_for_user(user_id: str, purpose: str, *, allow_missing: bool = 
 def test_model_profile(purpose: str, profile: dict[str, str]) -> dict[str, Any]:
     api_format = profile.get("api_format") or PURPOSE_META[purpose]["default_format"]
     base_url = normalize_model_base_url(profile["base_url"], api_format)
+    check_tool = purpose == "fit_agent" and api_format == "anthropic"
     if api_format == "anthropic":
         endpoint = f"{base_url}/v1/messages"
         headers = {
@@ -817,12 +902,23 @@ def test_model_profile(purpose: str, profile: dict[str, str]) -> dict[str, Any]:
             "max_tokens": 8,
             "messages": [{"role": "user", "content": "Reply OK"}],
         }
+        if check_tool:
+            body["max_tokens"] = 256
+            body["messages"] = [{"role": "user", "content": "Call check_connection with no arguments."}]
+            body["tools"] = [{
+                "name": "check_connection",
+                "description": "Check whether the model can issue a tool call.",
+                "input_schema": {"type": "object", "properties": {}},
+            }]
     elif api_format == "openai":
         endpoint = f"{base_url}/chat/completions"
         headers = {"content-type": "application/json", "authorization": f"Bearer {profile['api_key']}"}
+        token_field = "max_completion_tokens" if purpose == "fit_agent" and (
+            base_url.startswith("https://api.openai.com/") or profile["model_name"].lower().startswith(("gpt-5", "o1", "o3", "o4"))
+        ) else "max_tokens"
         body = {
             "model": profile["model_name"],
-            "max_tokens": 8,
+            token_field: 64 if token_field == "max_completion_tokens" else 8,
             "messages": [{"role": "user", "content": "Reply OK"}],
         }
     elif api_format == "gemini":
@@ -861,11 +957,21 @@ def test_model_profile(purpose: str, profile: dict[str, str]) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail="模型接口已连接，但返回内容不是有效 JSON") from exc
     if payload.get("error"):
         raise HTTPException(status_code=502, detail=f"模型测试失败：{payload['error']}")
+    if check_tool and not any(
+        isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "check_connection"
+        for block in payload.get("content") or []
+    ):
+        raise HTTPException(status_code=502, detail="模型接口已连接，但未返回拟合 Agent 所需的工具调用")
     if api_format == "gemini" and not payload.get("candidates"):
         raise HTTPException(status_code=502, detail="Gemini 接口已连接，但没有返回 candidates")
     if api_format in {"openai", "vertex"} and not payload.get("choices"):
         raise HTTPException(status_code=502, detail="模型接口已连接，但没有返回 choices")
-    return {"status": "success", "latency_ms": round((time.monotonic() - started) * 1000), "model": profile["model_name"]}
+    return {
+        "status": "success",
+        "latency_ms": round((time.monotonic() - started) * 1000),
+        "model": profile["model_name"],
+        "tool_call_verified": check_tool,
+    }
 
 
 def authenticated_response(user: dict[str, Any], token: str):
@@ -1146,9 +1252,10 @@ def test_model_setting(purpose: str, user: dict[str, Any] = Depends(workspace_us
             )
         raise
     with connect() as conn:
+        test_label = "工具调用测试成功" if result.get("tool_call_verified") else "连接成功"
         conn.execute(
             "UPDATE user_model_settings SET tested_at=?,test_status='success',test_message=? WHERE user_id=? AND purpose=?",
-            (now(), f"连接成功，耗时 {result['latency_ms']} ms", user["user_id"], purpose),
+            (now(), f"{test_label}，耗时 {result['latency_ms']} ms", user["user_id"], purpose),
         )
     return result
 
@@ -1516,7 +1623,10 @@ def store_source_version(
     source_dir = Path(tempfile.mkdtemp(prefix=f"{version_name}-", dir=source_root))
     cleanup.callback(shutil.rmtree, source_dir)
     shutil.copytree(staged_dir, source_dir, dirs_exist_ok=True)
-    preview = render_source_preview(source_dir)
+    if data_type == "multi_band":
+        preview = render_multiband_preview(source_dir, reuse=False)
+    else:
+        preview = render_source_preview(source_dir)
     saved = [
         {"name": path.relative_to(source_dir).as_posix(), "size": path.stat().st_size, "path": str(path)}
         for path in sorted(source_dir.rglob("*")) if path.is_file()
@@ -1582,7 +1692,8 @@ async def import_project_archive(
                 file_members = [member for member in members if not member.is_dir()]
                 if not file_members:
                     raise HTTPException(status_code=422, detail="ZIP 包中没有可导入的文件")
-                root_offset, galaxy_ids = zip_galaxy_layout(file_members)
+                discover_layout = multiband_zip_layout if data_type == "multi_band" else zip_galaxy_layout
+                root_offset, galaxy_ids = discover_layout(file_members)
                 invalid_ids = [galaxy_id for galaxy_id in galaxy_ids if not GALAXY_ID_PATTERN.fullmatch(galaxy_id)]
                 if invalid_ids:
                     raise HTTPException(status_code=422, detail=f"GalaxyID 命名无效：{', '.join(invalid_ids[:5])}")
@@ -1593,13 +1704,23 @@ async def import_project_archive(
                     if len(member_path.parts) <= root_offset or member_path.parts[root_offset] not in galaxy_ids:
                         continue
                     relative = Path(*member_path.parts[root_offset:])
+                    if data_type == "multi_band" and not member.is_dir() and multiband_fits_name(relative.name):
+                        raw = Path(relative.parts[0], "raw")
+                        if any(part.upper() == "PSF" for part in relative.parts[1:-1]):
+                            raw /= "PSF"
+                        relative = raw / relative.name
                     destination = extract_root.joinpath(*relative.parts)
+                    if data_type == "multi_band" and not member.is_dir() and destination.exists():
+                        raise HTTPException(status_code=422, detail=f"多波段 ZIP 有重复文件：{relative}")
                     if member.is_dir():
                         destination.mkdir(parents=True, exist_ok=True)
                         continue
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     with zipped.open(member) as source, destination.open("wb") as output:
                         shutil.copyfileobj(source, output)
+                if data_type == "multi_band":
+                    for galaxy_id in galaxy_ids:
+                        validate_multiband_source(extract_root / galaxy_id, galaxy_id)
                 galaxy_instructions = {
                     galaxy_id: read_galaxy_structure(extract_root / galaxy_id, galaxy_id)
                     for galaxy_id in galaxy_ids
@@ -1842,7 +1963,7 @@ def delete_target(
 
 class FitTaskIn(BaseModel):
     project_id: str
-    task_name: str = Field(min_length=1, max_length=120)
+    task_name: str | None = Field(default=None, min_length=1, max_length=120)
     target_ids: list[str] = Field(min_length=1)
     common_instruction: str = Field(default="", max_length=8000)
     target_instructions: dict[str, str] = {}
@@ -1859,7 +1980,7 @@ class FitTaskIn(BaseModel):
 def fit_task_request_fingerprint(body: FitTaskIn, target_ids: list[str]) -> str:
     payload = {
         "project_id": body.project_id,
-        "task_name": body.task_name.strip(),
+        "task_name": body.task_name.strip() if body.task_name is not None else None,
         "target_ids": sorted(target_ids),
         "common_instruction": body.common_instruction.strip(),
         "target_instructions": {
@@ -1876,6 +1997,50 @@ def fit_task_request_fingerprint(body: FitTaskIn, target_ids: list[str]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def default_fit_task_name(conn, project_id: str, galaxy_id: str | None, stamp: str) -> str:
+    local_time = datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(timezone(timedelta(hours=8)))
+    day = local_time.strftime("%Y-%m-%d")
+    if galaxy_id is None:
+        base_name = f"{day}_{local_time:%H-%M-%S}_批量拟合"
+        name_pattern = rf"{day}_\d{{2}}-\d{{2}}-\d{{2}}_批量拟合(?:-(\d+))?"
+    else:
+        base_name = f"{day}_{galaxy_id}"
+        name_pattern = re.escape(base_name) + r"(?:-(\d+))?"
+    rows = conn.execute(
+        """SELECT ft.task_name, ft.task_type, EXISTS(
+               SELECT 1 FROM fit_task_targets t WHERE t.fit_task_id=ft.fit_task_id AND t.galaxy_id=?
+           ) AS same_galaxy
+           FROM fit_tasks ft WHERE ft.project_id=? AND ft.task_name LIKE ?""",
+        (galaxy_id, project_id, f"{day}%"),
+    ).fetchall()
+    used_names = {row["task_name"] for row in rows}
+    highest = -1
+    for row in rows:
+        same_sequence = row["task_type"] == "batch" if galaxy_id is None else row["same_galaxy"]
+        if not same_sequence:
+            continue
+        match = re.fullmatch(name_pattern, row["task_name"])
+        if match:
+            highest = max(highest, int(match[1] or 0))
+    number = highest + 1
+    while (name := base_name if number == 0 else f"{base_name}-{number}") in used_names:
+        number += 1
+    return name
+
+
+@app.get("/api/fit-tasks/default-name")
+def suggest_fit_task_name(
+    project_id: str, galaxy_id: str | None = None, user: dict[str, Any] = Depends(workspace_user),
+) -> dict[str, str]:
+    owned_project(project_id, user["user_id"])
+    with connect() as conn:
+        if galaxy_id is not None and not conn.execute(
+            "SELECT 1 FROM galaxy_targets WHERE project_id=? AND galaxy_id=? AND is_deleted=0", (project_id, galaxy_id),
+        ).fetchone():
+            raise HTTPException(status_code=404, detail="星系目标不存在")
+        return {"task_name": default_fit_task_name(conn, project_id, galaxy_id, now())}
+
+
 def next_round(conn, project_id: str, galaxy_id: str, parent_node_id: str | None) -> int:
     if parent_node_id:
         parent = conn.execute("SELECT round_index FROM result_nodes WHERE node_id=?", (parent_node_id,)).fetchone()
@@ -1887,7 +2052,23 @@ def next_round(conn, project_id: str, galaxy_id: str, parent_node_id: str | None
     return 1
 
 
-def create_node(conn, *, task: dict[str, Any], task_target: dict[str, Any], project: dict[str, Any], user: dict[str, Any], parent_node_id: str | None) -> dict[str, Any]:
+def create_node(
+    conn, *, task: dict[str, Any], task_target: dict[str, Any], project: dict[str, Any],
+    user: dict[str, Any], parent_node_id: str | None, fit_type: str = "AI",
+    seed_from_result: bool = False,
+) -> dict[str, Any]:
+    multi_band = task["data_type"] == "multi_band"
+    resume_summary = None
+    if parent_node_id and multi_band and (seed_from_result or fit_type == "human"):
+        parent = conn.execute("SELECT output_dir_file_list FROM result_nodes WHERE node_id=?", (parent_node_id,)).fetchone()
+        paths = [
+            Path(item["path"]) for item in parse_json(parent["output_dir_file_list"], [])
+            if item.get("path") and Path(item["path"]).suffix.lower() == ".gssummary"
+        ] if parent else []
+        if len(paths) == 1 and paths[0].is_file():
+            resume_summary = storage_path(str(paths[0]))
+        elif fit_type == "human":
+            raise HTTPException(status_code=422, detail="所选轮次缺少可用于续跑的 .gssummary")
     node_id = uid("NODE")
     fit_run_id = uid("RUN")
     round_index = next_round(conn, task["project_id"], task_target["galaxy_id"], parent_node_id)
@@ -1908,6 +2089,9 @@ def create_node(conn, *, task: dict[str, Any], task_target: dict[str, Any], proj
     output_dir = node_dir / "output"
     input_dir.mkdir(parents=True, exist_ok=False)
     output_dir.mkdir(parents=True, exist_ok=True)
+    config_suffixes = {".lyric", ".prior"} if multi_band else {
+        ".feedme", ".con", ".cons", ".constrain", ".lyric", ".prior",
+    }
     copied_names: set[str] = set()
     if parent_node_id:
         parent = conn.execute(
@@ -1932,11 +2116,13 @@ def create_node(conn, *, task: dict[str, Any], task_target: dict[str, Any], proj
             lyrics = [src for src in parent_files if src.suffix.lower() == ".lyric"]
             selected_lyric = max(lyrics, key=lambda path: path.stat().st_mtime_ns) if lyrics else None
             for src in parent_files:
+                if multi_band and src.suffix.lower() not in config_suffixes and src.name != GALAXY_STRUCTURE_FILENAME:
+                    continue
                 if src.suffix.lower() == ".feedme" and src != selected_feedme:
                     continue
                 if src.suffix.lower() == ".lyric" and src != selected_lyric:
                     continue
-                if src.is_file() and not is_fits_artifact(src):
+                if src.is_file() and not is_fits_artifact(src) and src.name != MULTIBAND_RESUME_FILENAME:
                     shutil.copy2(src, input_dir / src.name)
                     copied_names.add(src.name)
     source = conn.execute("SELECT * FROM source_versions WHERE source_version_id=?", (task_target["source_version_id"],)).fetchone()
@@ -1945,8 +2131,12 @@ def create_node(conn, *, task: dict[str, Any], task_target: dict[str, Any], proj
         src = Path(item["path"])
         suffix = src.suffix.lower()
         inherited_primary = any(Path(name).suffix.lower() == suffix for name in copied_names)
-        if src.name not in copied_names and suffix in {".feedme", ".con", ".cons", ".constrain", ".lyric", ".prior"} and not (suffix in {".feedme", ".lyric"} and inherited_primary):
+        is_config = suffix in config_suffixes
+        is_instruction = task["data_type"] == "multi_band" and src.name == GALAXY_STRUCTURE_FILENAME
+        if src.name not in copied_names and (is_config or is_instruction) and not (suffix in {".feedme", ".lyric"} and inherited_primary):
             shutil.copy2(src, input_dir / src.name)
+    if resume_summary:
+        shutil.copy2(resume_summary, input_dir / MULTIBAND_RESUME_FILENAME)
     stamp = now()
     input_files = [{"name": p.name, "path": str(p)} for p in sorted(input_dir.iterdir()) if p.is_file()]
     conn.execute(
@@ -1955,7 +2145,7 @@ def create_node(conn, *, task: dict[str, Any], task_target: dict[str, Any], proj
             node_id, parent_node_id, task["project_id"], task_target["galaxy_id"], task_target["source_version_id"],
             task["fit_task_id"], task_target["fit_task_target_id"], fit_run_id,
             f"ROUND-{round_index:03d}", round_index, child_index, str(round_index), task["data_type"], task["fitting_mode"],
-            "AI", "Pending", "Unverified", 0, 0, str(input_dir), str(output_dir), json_value(input_files), "[]", None, None, stamp, stamp,
+            fit_type, "Pending", "Unverified", 0, 0, str(input_dir), str(output_dir), json_value(input_files), "[]", None, None, stamp, stamp,
         ),
     )
     conn.execute(
@@ -2045,12 +2235,17 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
         task_data_type = data_types.pop()
         if SINGLE_BAND_ONLY and task_data_type != "single_band":
             raise HTTPException(status_code=422, detail="当前部署仅支持单波段拟合")
+        task_name = body.task_name
+        if task_name is None:
+            galaxy_id = unique_targets[0] if len(unique_targets) == 1 else None
+            task_name = default_fit_task_name(conn, body.project_id, galaxy_id, stamp)
         conn.execute(
             "INSERT INTO fit_tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                fit_task_id, body.project_id, user["user_id"], body.task_name, "batch" if len(unique_targets) > 1 else "single",
+                fit_task_id, body.project_id, user["user_id"], task_name, "batch" if len(unique_targets) > 1 else "single",
                 body.entry_source, body.source_fit_task_id, body.note, body.common_instruction, "Image Fitting", task_data_type,
-                body.fit_max_round, "Submitted", len(unique_targets), stamp, stamp, stamp,
+                body.fit_max_round,
+                "Submitted", len(unique_targets), stamp, stamp, stamp,
             ),
         )
         for galaxy_id in unique_targets:
@@ -2060,7 +2255,8 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
             # A task created from data management is an independent attempt.
             # Continuing from a result node is reserved for explicit Refine.
             base = None
-            extra = body.target_instructions.get(galaxy_id, "").strip()
+            default_instruction = target.get("initial_fit_instruction", "") if task_data_type == "multi_band" else ""
+            extra = body.target_instructions.get(galaxy_id, default_instruction).strip()
             effective = "\n".join(part for part in (body.common_instruction.strip(), extra) if part)
             target_record_id = uid("TASKTARGET")
             conn.execute(
@@ -2069,11 +2265,14 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
             )
             task = row_dict(conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (fit_task_id,)).fetchone()) or {}
             task_target = row_dict(conn.execute("SELECT * FROM fit_task_targets WHERE fit_task_target_id=?", (target_record_id,)).fetchone()) or {}
-            create_node(conn, task=task, task_target=task_target, project=project, user=user, parent_node_id=base)
+            create_node(
+                conn, task=task, task_target=task_target, project=project, user=user, parent_node_id=base,
+            )
     background.add_task(execute_fit_task, fit_task_id)
     return {
         "status": "success",
         "fit_task_id": fit_task_id,
+        "task_name": task_name,
         "target_count": len(unique_targets),
         "idempotent_replay": False,
     }
@@ -2320,11 +2519,12 @@ def execute_remote_target(task: dict[str, Any], target: dict[str, Any], node: di
         input_files = [str(p) for p in Path(node["input_dir"]).iterdir() if p.is_file()]
         if not any(Path(p).suffix.lower() in {".feedme", ".lyric"} for p in input_files):
             raise RuntimeError("远程拟合需要上传 .feedme（单波段）或 .lyric（多波段）配置文件")
+    fit_type = node["fit_type"]
     task_model_profiles = {
         purpose: profile
         for purpose in ("fit_agent", "mcp_analysis")
         if (profile := model_profile_for_user(task["owner_id"], purpose))
-    }
+    } if fit_type == "AI" else {}
     payload = {
         "owner": owner["username"] if owner else task["owner_id"],
         "parent_metadata": None,
@@ -2335,14 +2535,21 @@ def execute_remote_target(task: dict[str, Any], target: dict[str, Any], node: di
             "fitting_mode": task["fitting_mode"], "data_type": task["data_type"], "input_dir": node["input_dir"],
             "output_dir": node["output_dir"], "input_dir_file_list": input_files, "output_dir_file_list": [],
         },
-        "fit_type": "AI", "fit_max_round": task["fit_max_round"], "data_type": task["data_type"],
+        "fit_type": fit_type,
+        "fit_max_round": 1 if fit_type == "human" else task["fit_max_round"],
+        "data_type": task["data_type"],
         "fitting_mode": task["fitting_mode"], "project_name": project["project_name"] if project else task["project_id"], "galaxy_id": target["galaxy_id"],
         "node_id": node["node_id"], "parent_node_id": node["parent_node_id"],
         "platform_callback_url": f"{PLATFORM_PUBLIC_URL}/api/fitting/callbacks",
         "idempotency_key": f"{task['fit_task_id']}:{target['galaxy_id']}:{node['node_id']}",
-        "fit_instruction": target["effective_instruction"],
+        "fit_instruction": target["effective_instruction"] if fit_type == "AI" else "",
         "bizInfo": {"fit_task_id": task["fit_task_id"], "fit_task_target_id": target["fit_task_target_id"]},
     }
+    if task["data_type"] == "multi_band":
+        payload["args"] = ["--fit_method", "ES"]
+        resume = Path(node["input_dir"]) / MULTIBAND_RESUME_FILENAME
+        if fit_type == "human" and resume.is_file():
+            payload["args"].extend(["--readsummary", str(resume)])
     if task_model_profiles:
         payload["model_settings_token"] = encrypt_profile(task_model_profiles, RUNTIME_ROOT)
     response = post_json(f"{COMMUNICATION_SERVICE_URL}/api/local-fit-requests", payload)
@@ -2603,7 +2810,7 @@ def latest_group_targets(conn, group_ids: list[str]) -> list[dict[str, Any]]:
             FROM fit_task_targets ftt
             JOIN fit_tasks ft ON ft.fit_task_id=ftt.fit_task_id
             WHERE ftt.fit_task_id IN ({','.join('?' for _ in group_ids)})
-            ORDER BY ft.created_at,ft.fit_task_id,ftt.updated_at""",
+            ORDER BY ft.created_at,ft.rowid,ftt.updated_at""",
         group_ids,
     ).fetchall()
     latest: dict[str, dict[str, Any]] = {}
@@ -2625,6 +2832,10 @@ def unfinished_fit_count(conn: sqlite3.Connection, group_ids: list[str]) -> int:
     ).fetchone()[0]
 
 
+def can_delete_fit_group(states: list[str], unfinished: int) -> bool:
+    return unfinished == 0 and ("Cancelled" in states or "Failed" in states)
+
+
 @app.delete("/api/fit-tasks/{fit_task_id}")
 def delete_fit_task(fit_task_id: str, user: dict[str, Any] = Depends(workspace_user)) -> dict[str, str]:
     with connect() as conn:
@@ -2635,8 +2846,9 @@ def delete_fit_task(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
             raise HTTPException(status_code=404, detail="任务不存在")
         root_id, group_ids = fit_task_group_ids(conn, fit_task_id)
         latest = latest_group_targets(conn, group_ids)
-        if unfinished_fit_count(conn, group_ids) or not any(item["fitting_status"] == "Cancelled" for item in latest):
-            raise HTTPException(status_code=409, detail="只有包含已停止目标且所有执行均已结束的任务可以删除")
+        states = [target["fitting_status"] for target in latest]
+        if not can_delete_fit_group(states, unfinished_fit_count(conn, group_ids)):
+            raise HTTPException(status_code=409, detail="所有执行结束后，可以删除含有失败或已停止目标的任务")
         stamp = now()
         conn.executemany(
             "INSERT OR IGNORE INTO deleted_fit_tasks VALUES (?,?,?)",
@@ -2658,7 +2870,7 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
             f"""SELECT ft.*,p.project_name
                 FROM fit_tasks ft JOIN projects p ON p.project_id=ft.project_id
                 WHERE ft.owner_id=?{project_filter}
-                ORDER BY ft.created_at,ft.fit_task_id""",
+                ORDER BY ft.created_at,ft.rowid""",
             params,
         ).fetchall()
         attempts = {row["fit_task_id"]: dict(row) for row in rows}
@@ -2672,7 +2884,6 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
 
         tasks: list[dict[str, Any]] = []
         for root_id, group_attempts in grouped.items():
-            group_attempts.sort(key=lambda item: (item["created_at"], item["fit_task_id"]))
             root = dict(attempts.get(root_id) or group_attempts[0])
             group_ids = [item["fit_task_id"] for item in group_attempts]
             latest_targets = latest_group_targets(conn, group_ids)
@@ -2732,7 +2943,8 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
                     "failed_count": len(failures),
                     "cancelled_count": sum(target["fitting_status"] == "Cancelled" for target in latest_targets),
                     "active_count": unfinished,
-                    "can_delete": "Cancelled" in states and not unfinished,
+                    "can_delete": can_delete_fit_group(states, unfinished),
+                    "can_restart": "Cancelled" in states and not unfinished,
                     "accept_count": review_counts.get("Accept", 0),
                     "refine_count": review_counts.get("Refine", 0),
                     "unreviewed_count": review_counts.get("Unreviewed", 0),
@@ -2979,8 +3191,9 @@ def _activity_tool_detail(tool: str, payload: dict[str, Any]) -> tuple[str, str,
     args = block.get("input") if isinstance(block.get("input"), dict) else {}
     lower = tool.lower()
     stage, label = "running", f"调用工具：{tool}"
-    if "run_galfit" in lower or "run_galfits" in lower:
-        stage, label = "fitting", "正在运行 GALFIT"
+    if "run_galfit" in lower:
+        fitter = "GalfitS" if "run_galfits" in lower else "GALFIT"
+        stage, label = "fitting", f"正在运行 {fitter}"
     elif "component_analysis" in lower:
         stage, label = "analyzing", "正在分析模型成分与残差"
     elif "bar_recognition" in lower or "detect_bar" in lower:
@@ -3065,9 +3278,10 @@ def _activity_from_event(event: dict[str, Any]) -> dict[str, Any] | None:
     elif event_type in {"local_platform.staged", "workflow.starting"}:
         stage, label = "preparing", "正在准备图像与配置文件"
     elif event_type == "workflow.started":
-        stage, label = "running", "AI 拟合流程已启动"
+        stage, label = "running", "拟合流程已启动"
     elif event_type == "fit_round_finished":
-        stage, label = "fitting", "GALFIT 拟合轮次已完成"
+        fitter = "GalfitS" if str(payload.get("fitter") or "").casefold() == "galfits" else "GALFIT"
+        stage, label = "fitting", f"{fitter} 拟合轮次已完成"
         if payload.get("round_index"):
             detail = f"第 {payload['round_index']} 轮结果已生成"
     elif event_type == "local_platform.files_copied":
@@ -3075,7 +3289,7 @@ def _activity_from_event(event: dict[str, Any]) -> dict[str, Any] | None:
         if payload.get("round_index"):
             detail = f"第 {payload['round_index']} 轮文件已写入结果节点"
     elif event_type == "local_platform.final_artifacts_copied":
-        stage, label = "auditing", "AI 审计与最终报告已生成"
+        stage, label = "saving", "最终结果文件已整理"
     elif event_type == "workflow.succeeded":
         stage, label = "completed", "拟合流程已完成"
     elif event_type == "workflow.cancellation_requested":
@@ -3147,9 +3361,21 @@ def _activity_from_event(event: dict[str, Any]) -> dict[str, Any] | None:
     elif event_type.startswith("claude.") or event_type.startswith("codex."):
         source = "Agent"
         stage, label = "running", f"Agent 事件：{event_type.split('.', 1)[1]}"
-    elif event_type.startswith("direct_fit."):
-        source = "GALFIT"
-        stage, label = "fitting", f"直接拟合事件：{event_type.split('.', 1)[1]}"
+    elif event_type == "direct_fit.started":
+        source = "GalfitS" if payload.get("data_type") == "multi_band" else "GALFIT"
+        stage, label = "fitting", f"{source} 拟合已启动"
+    elif event_type == "direct_fit.stderr":
+        source = "拟合程序"
+        stage, label = "fitting", "拟合程序诊断"
+        message = _activity_text(payload.get("text"))
+        if message.startswith(("WARNING:", "the RADECSYS keyword is deprecated")):
+            label, detail = "拟合程序警告", message
+    elif event_type == "direct_fit.stdout":
+        source = "拟合程序"
+        stage, label = "fitting", "拟合程序输出"
+    elif event_type == "direct_fit.result":
+        source = "拟合程序"
+        stage, label = "fitting", "拟合程序已返回结果"
     else:
         stage, label = "running", f"系统事件：{event_type or 'unknown'}"
         detail = _activity_text(payload.get("message") or payload.get("status") or "")
@@ -3586,13 +3812,21 @@ def retry_failed_fit_task(
     background: BackgroundTasks,
     user: dict[str, Any] = Depends(workspace_user),
 ) -> dict[str, Any]:
-    """Create a new linked task containing only the failed targets.
+    return restart_fit_targets(fit_task_id, background, user)
 
-    The retry keeps the original source version, starting node and fitting
-    instructions so that it is reproducible.  The failed task remains intact
-    as part of the user's task history.
-    """
 
+@app.post("/api/fit-tasks/{fit_task_id}/restart")
+def restart_stopped_fit_task(
+    fit_task_id: str,
+    background: BackgroundTasks,
+    user: dict[str, Any] = Depends(workspace_user),
+) -> dict[str, Any]:
+    return restart_fit_targets(fit_task_id, background, user, stopped=True)
+
+
+def restart_fit_targets(
+    fit_task_id: str, background: BackgroundTasks, user: dict[str, Any], *, stopped: bool = False,
+) -> dict[str, Any]:
     new_task_id = uid("TASK")
     stamp = now()
     with connect() as conn:
@@ -3606,25 +3840,37 @@ def retry_failed_fit_task(
         root_id, group_ids = fit_task_group_ids(conn, fit_task_id)
         require_visible_fit_group(conn, root_id)
         original = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (root_id,)).fetchone() or requested
-        failed_targets = [
+        if stopped and unfinished_fit_count(conn, group_ids):
+            raise HTTPException(status_code=409, detail="请等待当前执行全部结束，再重新开始")
+        target_status = "Cancelled" if stopped else "Failed"
+        restart_targets = [
             target for target in latest_group_targets(conn, group_ids)
-            if target["fitting_status"] == "Failed"
+            if target["fitting_status"] == target_status
         ]
-        if not failed_targets:
-            raise HTTPException(status_code=409, detail="该任务没有可重新拟合的失败目标")
-        for target in failed_targets:
+        if not restart_targets:
+            detail = "该任务没有可重新开始的已停止目标" if stopped else "该任务没有可重新拟合的失败目标"
+            raise HTTPException(status_code=409, detail=detail)
+        original_targets = {
+            row["galaxy_id"]: dict(row) for row in conn.execute(
+                "SELECT * FROM fit_task_targets WHERE fit_task_id=?", (root_id,),
+            )
+        } if stopped else {}
+        if stopped:
+            restart_targets = [original_targets.get(target["galaxy_id"], target) for target in restart_targets]
+        for target in restart_targets:
             require_current_source(conn, original["project_id"], target["galaxy_id"], target["source_version_id"])
         project = owned_project(original["project_id"], user["user_id"])
         retry_index = len(group_ids)
+        attempt_label = "重新开始" if stopped else "失败重试"
         conn.execute(
             "INSERT INTO fit_tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 new_task_id,
                 original["project_id"],
                 user["user_id"],
-                f"{original['task_name']}（失败重试 {retry_index}）",
-                "batch" if len(failed_targets) > 1 else "single",
-                "retry_failed",
+                f"{original['task_name']}（{attempt_label} {retry_index}）",
+                "batch" if len(restart_targets) > 1 else "single",
+                "restart_stopped" if stopped else "retry_failed",
                 root_id,
                 original["note"],
                 original["common_instruction"],
@@ -3632,19 +3878,19 @@ def retry_failed_fit_task(
                 original["data_type"],
                 original["fit_max_round"],
                 "Submitted",
-                len(failed_targets),
+                len(restart_targets),
                 stamp,
                 stamp,
                 stamp,
             ),
         )
         task = row_dict(conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (new_task_id,)).fetchone()) or {}
-        for failed in failed_targets:
+        for target in restart_targets:
             # Retrying a normal task starts from source again.  Only a failed
             # Refine execution (instruction_mode=replace) keeps its explicitly
             # selected historical base node.
             retry_base_node_id = (
-                failed["base_node_id"] if failed.get("instruction_mode") == "replace" else None
+                target["base_node_id"] if not stopped and target["instruction_mode"] == "replace" else None
             )
             target_record_id = uid("TASKTARGET")
             conn.execute(
@@ -3652,12 +3898,12 @@ def retry_failed_fit_task(
                 (
                     target_record_id,
                     new_task_id,
-                    failed["galaxy_id"],
+                    target["galaxy_id"],
                     retry_base_node_id,
-                    failed["source_version_id"],
-                    failed["target_instruction"],
-                    failed["effective_instruction"],
-                    failed["instruction_mode"],
+                    target["source_version_id"],
+                    target["target_instruction"],
+                    target["effective_instruction"],
+                    "append" if stopped else target["instruction_mode"],
                     "Pending",
                     None,
                     None,
@@ -3669,13 +3915,15 @@ def retry_failed_fit_task(
             task_target = row_dict(
                 conn.execute("SELECT * FROM fit_task_targets WHERE fit_task_target_id=?", (target_record_id,)).fetchone()
             ) or {}
+            previous_node = conn.execute(
+                "SELECT fit_type FROM result_nodes WHERE fit_task_target_id=? ORDER BY created_at DESC LIMIT 1",
+                (target["fit_task_target_id"],),
+            ).fetchone()
             create_node(
-                conn,
-                task=task,
-                task_target=task_target,
-                project=project,
-                user=user,
+                conn, task=task, task_target=task_target, project=project, user=user,
                 parent_node_id=retry_base_node_id,
+                fit_type=previous_node["fit_type"] if previous_node and original["data_type"] != "multi_band" else "AI",
+                seed_from_result=True,
             )
     background.add_task(execute_fit_task, new_task_id)
     return {
@@ -3683,7 +3931,7 @@ def retry_failed_fit_task(
         "fit_task_id": new_task_id,
         "source_fit_task_id": root_id,
         "task_group_id": root_id,
-        "target_count": len(failed_targets),
+        "target_count": len(restart_targets),
     }
 
 
@@ -3810,12 +4058,18 @@ def refit_review_targets(
             ).fetchone()
             if not base_node:
                 raise HTTPException(status_code=409, detail=f"{review['galaxy_id']} 的 Refine 参考节点不存在")
+            fit_type = "AI" if root["data_type"] == "multi_band" else base_node["fit_type"]
             require_current_source(conn, root["project_id"], review["galaxy_id"], base_node["source_version_id"])
-            instruction = review_refit_instruction(
-                conn, review["conversation_id"], review["galaxy_id"], base_node_id,
+            requested_instruction = (
                 (body.refine_instructions or {}).get(review["galaxy_id"], "")
-                or review.get("refine_instruction", ""),
+                or review.get("refine_instruction", "")
             )
+            if fit_type == "human":
+                instruction = requested_instruction.strip()
+            else:
+                instruction = review_refit_instruction(
+                    conn, review["conversation_id"], review["galaxy_id"], base_node_id, requested_instruction,
+                )
             target_record_id = uid("TASKTARGET")
             conn.execute(
                 """INSERT INTO fit_task_targets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -3830,7 +4084,7 @@ def refit_review_targets(
             ).fetchone()) or {}
             create_node(
                 conn, task=task, task_target=task_target, project=project, user=user,
-                parent_node_id=base_node_id,
+                parent_node_id=base_node_id, fit_type=fit_type, seed_from_result=True,
             )
             conn.execute(
                 "INSERT INTO review_events VALUES (?,?,?,?,?,?,?)",
@@ -4168,7 +4422,20 @@ def add_message(conversation_id: str, body: MessageIn, user: dict[str, Any] = De
             tuple(user_message.values()),
         )
     try:
-        ai = post_json(f"{CHAT_SERVICE_URL}/api/chat/respond", {"conversation_id": conversation_id, "content": body.content, "galaxy_id": body.galaxy_id, "node_id": body.context_node_id, "context": {"fit_task_id": conversation["fit_task_id"], "scope": "fit_task"}, "history": history}, timeout=300)
+        review_model = model_profile_for_user(user["user_id"], "review_chat")
+        ai = post_json(
+            f"{CHAT_SERVICE_URL}/api/chat/respond",
+            {
+                "conversation_id": conversation_id,
+                "content": body.content,
+                "galaxy_id": body.galaxy_id,
+                "node_id": body.context_node_id,
+                "context": {"fit_task_id": conversation["fit_task_id"], "scope": "fit_task"},
+                "history": history,
+                "model_config": review_model or {},
+            },
+            timeout=300,
+        )
     except Exception as exc:
         ai = {"content": f"意见已保存，但模型调用失败：{exc}", "proposal": None}
     assistant_message = {"message_id": uid("MSG"), "conversation_id": conversation_id, "role": "assistant", "content": ai["content"], "context_node_id": body.context_node_id, "proposal_json": json_value(ai.get("proposal")) if ai.get("proposal") else None, "created_at": now(), "scope": "task", "galaxy_id": body.galaxy_id}
@@ -4234,7 +4501,10 @@ def fitting_callback(payload: dict[str, Any]) -> dict[str, Any]:
                 task = row_dict(conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (target["fit_task_id"],)).fetchone()) or {}
                 project = row_dict(conn.execute("SELECT * FROM projects WHERE project_id=?", (task["project_id"],)).fetchone()) or {}
                 owner = row_dict(conn.execute("SELECT * FROM users WHERE user_id=?", (task["owner_id"],)).fetchone()) or {}
-                next_node = create_node(conn, task=task, task_target=dict(target), project=project, user=owner, parent_node_id=current["node_id"])
+                next_node = create_node(
+                    conn, task=task, task_target=dict(target), project=project, user=owner,
+                    parent_node_id=current["node_id"], fit_type=current["fit_type"],
+                )
                 return {"status": "success", "next_node_id": next_node["node_id"], "next_input_dir": next_node["input_dir"], "next_output_dir": next_node["output_dir"]}
         if payload.get("event") == "workflow_finished":
             success = payload.get("status") == "success"
@@ -4261,6 +4531,20 @@ def fitting_callback(payload: dict[str, Any]) -> dict[str, Any]:
             # Compatibility fallback for older communication services that do
             # not yet return the final-audit selection.
             selected_node_id = selected_node_id or (final_node_id if success else None)
+            if selected_node_id and selected_node_id != final_node_id:
+                selected = conn.execute(
+                    "SELECT data_type,output_dir_file_list FROM result_nodes WHERE node_id=?",
+                    (selected_node_id,),
+                ).fetchone()
+                if selected and selected["data_type"] == "multi_band":
+                    reports = [
+                        artifact_record(str(path)) for path in payload.get("final_artifacts", [])
+                        if Path(path).name.startswith("analysis_report_") and Path(path).suffix == ".md"
+                    ]
+                    conn.execute(
+                        "UPDATE result_nodes SET output_dir_file_list=?,updated_at=? WHERE node_id=?",
+                        (json_value(merge_artifacts(selected["output_dir_file_list"], reports)), stamp, selected_node_id),
+                    )
             if success:
                 # The final callback is authoritative even if a preceding
                 # fit_round_finished callback could not reach the platform.
@@ -4944,6 +5228,30 @@ def artifact_response(path_value: str, download: bool) -> FileResponse:
         filename=resolved.name if download else None,
         content_disposition_type="attachment" if download else "inline",
     )
+
+
+@app.get("/api/projects/{project_id}/targets/{galaxy_id}/sources/{source_version_id}/galfits-preview")
+def multiband_source_preview(
+    project_id: str,
+    galaxy_id: str,
+    source_version_id: str,
+    user: dict[str, Any] = Depends(workspace_user),
+) -> FileResponse:
+    accessible_project(project_id, user["user_id"])
+    with connect() as conn:
+        source = conn.execute(
+            """SELECT sv.storage_dir FROM galaxy_targets gt
+               JOIN source_versions sv ON sv.source_version_id=gt.current_source_version_id
+               WHERE gt.project_id=? AND gt.galaxy_id=? AND sv.source_version_id=?
+                 AND gt.data_type='multi_band' AND gt.is_deleted=0""",
+            (project_id, galaxy_id, source_version_id),
+        ).fetchone()
+    if not source:
+        raise HTTPException(status_code=404, detail="多波段源数据版本不存在")
+    preview = render_multiband_preview(storage_path(source["storage_dir"]))
+    if preview["status"] != "success":
+        raise HTTPException(status_code=422, detail=preview["error"])
+    return artifact_response(preview["path"], download=False)
 
 
 @app.get(

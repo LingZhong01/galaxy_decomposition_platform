@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1.7
+ARG AGENT_BASE_IMAGE=astro-workbench-agent-runtime:4.1.0
+FROM ${AGENT_BASE_IMAGE}
+
+COPY --from=galfits_source /src /opt/galfits/src
+COPY galfits-requirements.txt /opt/galfits/requirements.txt
+RUN python -m venv /opt/galfits/venv \
+    && /opt/galfits/venv/bin/python -m pip install --no-cache-dir -r /opt/galfits/requirements.txt \
+    && /opt/galfits/venv/bin/python -m pip check
+
+ENV GS_DATA_PATH=/opt/galfits/data \
+    PYTHONPATH=/opt/galfits/src \
+    DIRECT_GALFITS_PYTHON=/opt/galfits/venv/bin/python \
+    GALFITS_BIN="env JAX_PLATFORMS=cuda /opt/galfits/venv/bin/python -m galfits.galfitS" \
+    XLA_PYTHON_CLIENT_PREALLOCATE=false

@@ -14,7 +14,7 @@ PURPOSE_META = {
     "fit_agent": {
         "label": "拟合 Agent 主流程",
         "default_format": "anthropic",
-        "supported_formats": ("anthropic",),
+        "supported_formats": ("anthropic", "openai"),
         "description": "驱动 MCP 拟合工作流、轮次决策和最终审计。",
     },
     "mcp_analysis": {

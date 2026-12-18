@@ -85,6 +85,7 @@ class ChatRequest(BaseModel):
     node_id: str | None = None
     context: dict[str, Any] = Field(default_factory=dict)
     history: list[dict[str, Any]] = Field(default_factory=list)
+    model_profile: dict[str, Any] | None = Field(default=None, alias="model_config")
 
 
 def conversation_lock(conversation_id: str) -> asyncio.Lock:
@@ -238,7 +239,7 @@ async def run_claude(
         "--tools",
         "",
         "--setting-sources",
-        "user",
+        "" if model_config else "user",
     ]
     if resume:
         if not session_id:
@@ -431,19 +432,6 @@ async def prepare(body: PrepareRequest) -> dict[str, Any]:
 @app.post("/api/chat/respond")
 async def respond(body: ChatRequest) -> dict[str, Any]:
     conversation_id = body.conversation_id or ""
-    with PREPARED_LOCK:
-        prepared = PREPARED_CONVERSATIONS.get(conversation_id)
-    if not prepared:
-        raise HTTPException(status_code=409, detail="Fit Task 对话尚未准备，请重新进入批量审核")
-    focus = {
-        "scope": "fit_task",
-        "fit_task_id": prepared["fit_task_id"],
-        "currently_viewed_galaxy_id": body.galaxy_id,
-        "currently_viewed_node_id": body.node_id,
-    }
-    retrieved = relevant_node_context(
-        prepared.get("context") or {}, body.content, body.galaxy_id, body.node_id
-    )
     history = [
         {
             "role": item.get("role"),
@@ -453,23 +441,52 @@ async def respond(body: ChatRequest) -> dict[str, Any]:
         }
         for item in body.history
     ]
-    prompt = (
-        f"<current_review_focus>{json.dumps(focus, ensure_ascii=False)}</current_review_focus>\n"
-        f"<conversation_history>{json.dumps(history, ensure_ascii=False)}</conversation_history>\n"
-        f"<retrieved_node_context>{json.dumps(retrieved, ensure_ascii=False, default=str)}</retrieved_node_context>\n"
-        f"用户：{body.content.strip()}"
-    )
     lock = conversation_lock(conversation_id)
     async with lock:
+        with PREPARED_LOCK:
+            prepared = PREPARED_CONVERSATIONS.get(conversation_id)
+        if not prepared:
+            raise HTTPException(status_code=409, detail="Fit Task 对话尚未准备，请重新进入批量审核")
+        focus = {
+            "scope": "fit_task",
+            "fit_task_id": prepared["fit_task_id"],
+            "currently_viewed_galaxy_id": body.galaxy_id,
+            "currently_viewed_node_id": body.node_id,
+        }
+        retrieved = relevant_node_context(
+            prepared.get("context") or {}, body.content, body.galaxy_id, body.node_id
+        )
+        prompt = (
+            f"<current_review_focus>{json.dumps(focus, ensure_ascii=False)}</current_review_focus>\n"
+            f"<conversation_history>{json.dumps(history, ensure_ascii=False)}</conversation_history>\n"
+            f"<retrieved_node_context>{json.dumps(retrieved, ensure_ascii=False, default=str)}</retrieved_node_context>\n"
+            f"用户：{body.content.strip()}"
+        )
+        model_profile = body.model_profile
+        if model_profile is None:
+            model_profile = prepared.get("model_config") or {}
+        fingerprint = str(model_profile.get("fingerprint") or "server-default")
+        resume = fingerprint == prepared["model_fingerprint"]
+        session_id = str(prepared["session_id"]) if resume else str(uuid4())
+        if not resume:
+            task_context = compact_task_context(prepared.get("context") or {}, [])
+            prompt = f"<fit_task_context>\n{task_context}\n</fit_task_context>\n{prompt}"
         try:
             answer = await run_configured_model(
                 prompt,
-                session_id=str(prepared["session_id"]),
-                resume=True,
-                model_config=prepared.get("model_config") or {},
+                session_id=session_id,
+                resume=resume,
+                model_config=model_profile,
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if not resume:
+            with PREPARED_LOCK:
+                prepared.update(
+                    session_id=session_id,
+                    model_config=model_profile,
+                    model_fingerprint=fingerprint,
+                )
     return {
         "content": answer,
         "proposal": None,

@@ -20,10 +20,10 @@ def workspace(monkeypatch, tmp_path):
     return app, owner
 
 
-def import_galaxy(app, owner, contents):
+def import_galaxy(app, owner, contents, galaxy_id="GALAXY_1"):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("GALAXY_1/raw/image.fits", contents)
+        archive.writestr(f"{galaxy_id}/raw/image.fits", contents)
     with SpooledTemporaryFile() as upload:
         upload.write(buffer.getvalue())
         upload.seek(0)
@@ -97,6 +97,108 @@ def test_delete_task_group_requires_stopped_targets_and_keeps_records(workspace)
         assert conn.execute("SELECT COUNT(*) FROM fit_tasks").fetchone()[0] == 2
         assert conn.execute("SELECT COUNT(*) FROM source_versions").fetchone()[0] == 1
     expect_http_error(409, lambda: app.retry_failed_fit_task(root, BackgroundTasks(), owner))
+    expect_http_error(409, lambda: app.restart_stopped_fit_task(root, BackgroundTasks(), owner))
+
+
+def test_delete_failed_task_group_hides_all_attempts_and_preserves_nodes(workspace):
+    app, owner = workspace
+    project = import_galaxy(app, owner, b"image")["project_id"]
+    root = create_task(app, owner, project)
+    retry = create_task(app, owner, project, source_fit_task_id=root)
+    with app.connect() as conn:
+        conn.execute("UPDATE fit_task_targets SET fitting_status='Failed' WHERE fit_task_id=?", (root,))
+    assert app.list_fit_tasks(user=owner)[0]["can_delete"] is False
+    expect_http_error(409, lambda: app.delete_fit_task(root, owner))
+
+    with app.connect() as conn:
+        conn.execute("UPDATE fit_task_targets SET fitting_status='Failed' WHERE fit_task_id=?", (retry,))
+    assert app.list_fit_tasks(user=owner)[0]["can_delete"] is True
+    assert app.delete_fit_task(root, owner)["fit_task_id"] == root
+    assert app.list_fit_tasks(user=owner) == []
+    with app.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM result_nodes").fetchone()[0] == 2
+
+
+def test_restart_only_stopped_targets_from_original_source(workspace):
+    app, owner = workspace
+    project = import_galaxy(app, owner, b"first")["project_id"]
+    original = import_galaxy(app, owner, b"second", "GALAXY_2")
+    root = app.create_fit_task(app.FitTaskIn(
+        project_id=project, task_name="Fit", target_ids=["GALAXY_1", "GALAXY_2"],
+        fit_max_round=2, common_instruction="Fit the disk", target_instructions={"GALAXY_2": "Check residuals"},
+    ), BackgroundTasks(), owner)["fit_task_id"]
+    with app.connect() as conn:
+        conn.execute("UPDATE fit_task_targets SET fitting_status='Success' WHERE fit_task_id=?", (root,))
+        conn.execute("UPDATE result_nodes SET fitting_status='Success' WHERE fit_task_id=?", (root,))
+        base = conn.execute(
+            "SELECT node_id FROM result_nodes WHERE fit_task_id=? AND galaxy_id='GALAXY_2'", (root,),
+        ).fetchone()[0]
+
+    child = app.create_fit_task(app.FitTaskIn(
+        project_id=project, task_name="Refine", target_ids=["GALAXY_2"], source_fit_task_id=root,
+    ), BackgroundTasks(), owner)["fit_task_id"]
+    with app.connect() as conn:
+        conn.execute(
+            """UPDATE fit_task_targets SET base_node_id=?,target_instruction='Adjust previous result',
+               effective_instruction='Use previous node',instruction_mode='replace' WHERE fit_task_id=?""",
+            (base, child),
+        )
+    expect_http_error(409, lambda: app.restart_stopped_fit_task(root, BackgroundTasks(), owner))
+    app.stop_fit_task(root, owner)
+    assert app.list_fit_tasks(user=owner)[0]["can_restart"] is True
+    background = BackgroundTasks()
+    restarted = app.restart_stopped_fit_task(root, background, owner)
+    assert restarted["target_count"] == 1 and restarted["task_group_id"] == root
+    assert len(background.tasks) == 1
+    with app.connect() as conn:
+        task = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (restarted["fit_task_id"],)).fetchone()
+        target = conn.execute(
+            "SELECT * FROM fit_task_targets WHERE fit_task_id=?", (task["fit_task_id"],),
+        ).fetchone()
+        node = conn.execute("SELECT * FROM result_nodes WHERE fit_task_id=?", (task["fit_task_id"],)).fetchone()
+        assert (task["entry_source"], task["fit_max_round"]) == ("restart_stopped", 2)
+        assert target["galaxy_id"] == "GALAXY_2"
+        assert target["source_version_id"] == original["targets"][0]["source_version_id"]
+        assert target["effective_instruction"] == "Fit the disk\nCheck residuals"
+        assert target["base_node_id"] is None and node["parent_node_id"] is None and node["round_index"] == 1
+        assert conn.execute("SELECT fitting_status FROM result_nodes WHERE node_id=?", (base,)).fetchone()[0] == "Success"
+        assert conn.execute("SELECT fitting_status FROM fit_task_targets WHERE fit_task_id=?", (child,)).fetchone()[0] == "Cancelled"
+    listed = app.list_fit_tasks(user=owner)[0]
+    assert listed["can_restart"] is False and listed["success_count"] == 1 and listed["active_count"] == 1
+    expect_http_error(409, lambda: app.restart_stopped_fit_task(root, BackgroundTasks(), owner))
+
+
+def test_default_fit_task_names_count_same_day_per_project(workspace, monkeypatch):
+    app, owner = workspace
+    project = import_galaxy(app, owner, b"first")["project_id"]
+    import_galaxy(app, owner, b"second", "GALAXY_2")
+    stamp = "2026-12-17T16:00:00Z"
+    monkeypatch.setattr(app, "now", lambda: stamp)
+
+    def submit(targets, request_id, task_name=None):
+        return app.create_fit_task(app.FitTaskIn(
+            project_id=project, target_ids=targets, request_id=request_id, task_name=task_name,
+        ), BackgroundTasks(), owner)
+
+    single = ["GALAXY_1"]
+    batch = ["GALAXY_1", "GALAXY_2"]
+    assert app.suggest_fit_task_name(project, single[0], owner)["task_name"] == "2026-12-18_GALAXY_1"
+    first = submit(single, "single-first")
+    assert first["task_name"] == "2026-12-18_GALAXY_1"
+    assert submit(single, "single-first")["fit_task_id"] == first["fit_task_id"]
+    assert app.suggest_fit_task_name(project, single[0], owner)["task_name"] == "2026-12-18_GALAXY_1-1"
+    assert submit(single, "single-second")["task_name"] == "2026-12-18_GALAXY_1-1"
+    assert submit(single, "single-third")["task_name"] == "2026-12-18_GALAXY_1-2"
+    assert submit(["GALAXY_2"], "another-galaxy")["task_name"] == "2026-12-18_GALAXY_2"
+
+    assert submit(batch, "batch-first")["task_name"] == "2026-12-18_00-00-00_批量拟合"
+    stamp = "2026-12-18T01:23:45Z"
+    assert app.suggest_fit_task_name(project, user=owner)["task_name"] == "2026-12-18_09-23-45_批量拟合-1"
+    assert submit(batch, "batch-second")["task_name"] == "2026-12-18_09-23-45_批量拟合-1"
+    assert submit(batch, "batch-third")["task_name"] == "2026-12-18_09-23-45_批量拟合-2"
+    assert submit(batch, "explicit", "我的批次")["task_name"] == "我的批次"
+    stamp = "2026-12-18T16:00:00Z"
+    assert submit(single, "next-day")["task_name"] == "2026-12-19_GALAXY_1"
 
 
 def test_direct_upload_can_reuse_deleted_name(workspace):

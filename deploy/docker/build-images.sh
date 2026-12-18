@@ -22,3 +22,12 @@ docker buildx build --load \
   -f "$HERE/Dockerfile.agent" \
   -t "astro-workbench-agent-runtime:$TAG" \
   "$HERE"
+
+if [ "${BUILD_GALFITS_GPU:-0}" = "1" ]; then
+  docker buildx build --load \
+    --build-arg AGENT_BASE_IMAGE="astro-workbench-agent-runtime:$TAG" \
+    --build-context galfits_source="$AGENT_ROOT/GalfitS_zezhong" \
+    -f "$HERE/Dockerfile.agent.galfits" \
+    -t "astro-workbench-agent-galfits:$TAG" \
+    "$HERE"
+fi
