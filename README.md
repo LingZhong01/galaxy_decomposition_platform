@@ -1,101 +1,160 @@
-# Astro Workbench 4.0 Local MVP
+# 星系成分拟合数据交互平台 V4 Local
 
-独立于旧原型的新工程，当前实现：
+平台使用本地账号，在同一个工作台管理单波段 GALFIT 和多波段 GalfitS 数据。上传时选择数据类型，后续原图预览、拟合工具和结果展示都沿用该类型。
 
-- 用户登录、管理员账号管理、首次登录强制改密；
-- 星系源数据上传与 source version 管理；
-- 数据列表和完整拟合历史；
-- 单目标/批量目标统一的 `fit_task`；
-- 对接现有 `communication_service /api/local-fit-requests`；
-- 后端生成 `node_id`，并在逐轮 callback 中分配下一节点；
-- 批量任务结果审核、Accept/Refine、人工切换历史节点；
-- 每个根 `fit_task` 共用一条持久化审核对话；进入审核时预热完整任务上下文；
-- 对话上下文包含任务内全部节点的非 FITS 输入/输出文件，FITS 仍由 source version 统一引用；
-- 审核对话通过 Claude CLI 复用 communication service 的 GLM 网关配置；
-- Refine 目标可从审核页单独重拟合，也可从拟合记录页批量重拟合；执行归入原根 Fit Task，审核对话会转为目标级拟合要求；
-- 审核重拟合使用 `fit_max_round=0` 表示平台不设科学轮次上限，由 Agent/MCP 决定停止；
-- 对话模型作为独立进程运行。
+| 新建任务 | 拟合工具 | 真实拟合所需配置 | 默认最大轮次 |
+|---|---|---|---|
+| 单波段 | GALFIT | `.feedme` | 3 |
+| 多波段 | GalfitS | 每个目标一份 `.lyric` | 8 |
 
-自定义模型参数拟合暂未实现。
+单条和批量拟合使用相同的默认值。可手动设置 1–30 轮，也可选择“AI 自行决定”（API 传 `fit_max_round=0`）。上限包含验证轮次，Agent 可以提前结束。任务显示“已完成”只说明流程结束，仍需查看残差、物理校验和审核结论。
 
-## 运行结构
+## 上传与拟合
+
+在“数据管理”中选择项目和数据类型，上传 ZIP。一个压缩包可以包含多个同层级的星系目录。以下两个示例分别打包。
+
+**单波段**的 FITS 文件放在 `GalaxyID/raw/` 下。仅导入数据时可以省略 `.feedme`，调用真实拟合服务前需提供配置及其引用的文件。
 
 ```text
-浏览器
-  └─ Platform API :4173
-       ├─ SQLite                 关系、状态、登录、对话
-       ├─ oss_simulation_database FITS、配置、节点和拟合产物
-       ├─ communication :8010    现有拟合服务，可选
-       └─ chat service :8030     独立自然语言服务，可选
+GALAXY_1/
+├── initial.feedme
+├── galaxy_structure.txt       # 可选，目标初始拟合要求
+└── raw/
+    ├── image.fits
+    ├── sigma.fits
+    ├── psf.fits
+    └── mask.fits
 ```
 
-`scripts/start-platform.sh` 默认使用 `FIT_EXECUTION_MODE=remote`，并调用现有
-communication service。需要只运行界面闭环时，可在启动前显式设置
-`FIT_EXECUTION_MODE=mock`。
+**多波段**的 `.lyric` 使用 UTF-8，至少声明两个不同波段。每个波段需要图像和 PSF，文件引用按 `[文件名, HDU]` 填写。若引用 sigma 或 mask，也要上传对应文件。同一目标内被引用的 FITS 文件名必须唯一。平台也接受 FITS 与 `.lyric` 并列的布局。
 
-## 启动
+```text
+KILOGAS_135/
+├── initial.lyric
+├── initial.prior              # 可选，先验配置
+├── galaxy_structure.txt       # 可选，例如“优先检查 r 波段中心残差”
+└── raw/
+    ├── image_g.fits
+    ├── psf_g.fits
+    ├── image_r.fits
+    └── psf_r.fits
+```
+
+1. 点击某一行的“拟合”，或勾选同一项目、同一数据类型的目标后点击“批量拟合”。单个目标使用自身的拟合要求，多个目标还可以填写统一要求。
+2. 默认任务名采用北京时间。单目标使用 `YYYY-MM-DD_星系ID`，批量使用 `YYYY-MM-DD_HH-MM-SS_批量拟合`，同日重复时追加 `-1`、`-2` 等序号。
+3. 在“拟合任务”查看实时运行记录、各轮结果与文件。多波段 Agent 参考原图、初始 `.lyric` 和拟合说明安排首轮，再根据残差决定后续步骤。放大结果图后可继续缩放、拖动。
+4. 审核时可切换历史节点、接受结果（Accept）或提出修改（Refine）。同一根任务共用审核对话。审核重拟合可选择历史节点作为起点，默认由 Agent 决定轮次。
+
+“重新拟合失败目标”只重试失败目标。“重新开始”会从源数据重新执行已停止的目标。两者沿用原任务的轮次设置，旧任务不会自动改成 8 轮。
+
+## 本地快速启动
+
+在仓库根目录使用 Bash 和 Python 3.11。以下命令创建独立的模拟环境，适合检查上传、任务和审核界面。模拟模式不会运行真实拟合或启动对话服务。
 
 ```bash
-cd /mnt/data/galaxy_decomposition_evaluation/code/platform_v4_local
+# 确认 python3 指向 Python 3.11
+python3 --version
+python3 -m venv runtime/venv
+source runtime/venv/bin/activate
+python -m pip install -r requirements.txt
+export PLATFORM_RUNTIME_ROOT="$PWD/runtime/demo"
+export PLATFORM_STORAGE_ROOT="$PLATFORM_RUNTIME_ROOT/storage"
+export PLATFORM_DB_PATH="$PLATFORM_RUNTIME_ROOT/platform.sqlite3"
+export FIT_EXECUTION_MODE=mock
+export BOOTSTRAP_ADMIN_ENABLED=true BOOTSTRAP_ADMIN_USERNAME=admin
+read -rsp '设置首次登录的管理员密码：' BOOTSTRAP_ADMIN_PASSWORD
+echo
+export BOOTSTRAP_ADMIN_PASSWORD
+python -m uvicorn app.main:app --host 127.0.0.1 --port 4173
+```
 
-# 可选：导入 6 个实际 KILOGAS 示例目标和历史拟合结果
-python3 scripts/import_demo.py
+打开 <http://127.0.0.1:4173>，首次登录后修改密码。已有账号不会被启动变量重置。已有数据库可设置 `BOOTSTRAP_ADMIN_ENABLED=false`。生产环境应使用 HTTPS 并设置 `SESSION_COOKIE_SECURE=true`。
 
-# 主平台（对外监听，回调地址使用服务器 IP）
-./scripts/start-platform.sh
+## 本地真实拟合
 
-# 另一个终端启动独立对话服务
+| 服务 | 默认端口 | 职责 |
+|---|---|---|
+| Platform | 4173 | 网页、账号、数据、任务、审核及拟合回调 |
+| Communication Service | 8010 | Agent 调度、MCP、GALFIT 和 GalfitS 执行 |
+| Chat Service | 8030 | 审核对话和任务上下文 |
+
+真实拟合依赖独立的 `../agent/communication_service` 工程、MCP、拟合程序和模型凭据。多波段还需要 GalfitS Python 环境及包含 `templates/` 的数据目录。平台的 `requirements.txt` 仅安装平台依赖。
+
+现有开发机可在三个终端分别执行下列脚本。脚本内含开发机绝对路径，迁移时请检查工作目录、存储位置、模型配置路径和服务地址。已经由 systemd 管理的实例无需重复启动。
+
+```bash
+../agent/communication_service/start-local.sh
 ./scripts/start-chat.sh
-```
-
-访问：<http://10.15.48.208:4173>
-
-本地已有数据库会保留原账号。全新数据库使用环境变量创建初始管理员：
-
-```text
-BOOTSTRAP_ADMIN_USERNAME
-BOOTSTRAP_ADMIN_DISPLAY_NAME
-BOOTSTRAP_ADMIN_PASSWORD
-```
-
-部署前必须修改初始密码；通过 HTTPS 对外服务时设置
-`SESSION_COOKIE_SECURE=true`。管理员登录后可在右上角“账号管理”中创建、停用用户和重置临时密码。
-
-## 接入真实拟合服务
-
-```bash
-export FIT_EXECUTION_MODE=remote
-export COMMUNICATION_SERVICE_URL=http://10.15.48.208:8010
-export PLATFORM_PUBLIC_URL=http://10.15.48.208:4173
 ./scripts/start-platform.sh
 ```
 
-上传的单波段目标需要包含 `.feedme`；多波段接口后续扩展时需要 `.lyric`。
+`start-platform.sh` 默认启用 `FIT_EXECUTION_MODE=remote`。直接运行 Uvicorn 时默认是 `mock`。根目录的 `.env.example` 仅供参考，启动脚本不会自动加载它。模拟环境和真实环境请使用不同终端和数据目录。
 
-## 本地持久化
+- `COMMUNICATION_SERVICE_URL` 和 `CHAT_SERVICE_URL` 分别指向拟合与对话服务。
+- `PLATFORM_PUBLIC_URL` 必须能从拟合服务访问。平台通过 `/api/local-fit-requests` 提交目标，拟合服务通过 `/api/fitting/callbacks` 回传结果。
+- `MODEL_SETTINGS_KEY_FILE` 指向平台与拟合服务共用的加密密钥。审核对话默认读取 Communication Service 的 `.env`，也可通过 `CHAT_MODEL_ENV_FILE` 指定。
 
-```text
-runtime/platform.sqlite3
-../agent/oss_simulation_database/{username}/{project_name}/{galaxy_id}/
-├── source_versions/{source_version_id}/
-├── raw -> source_versions/.../raw/ # 当前源数据目录引用，不重复保存 FITS
-└── {node_id}/
-    ├── node.json                # 当前节点 metadata 快照
-    ├── input/
-    └── output/
+## Docker 部署与配置
+
+参见 [Docker 构建、GPU 部署及可选 DNS 配置](deploy/docker/README.md)。三个容器由 Compose 管理，网页和审核对话共用平台镜像，Agent 使用独立镜像。基础配置仅启用单波段。多波段需叠加 `docker-compose.galfits.yml`，配置 NVIDIA 容器运行环境，并将 `GALFITS_DATA_DIR` 指向包含 `templates/` 的父目录。
+
+| 部署目录中的文件 | 管理内容 |
+|---|---|
+| `.env` | Compose 变量，包括镜像标签、挂载路径、回调地址和模板目录 |
+| `runtime.env` | Agent 和审核对话的默认模型、API 地址和凭据，见 [示例](deploy/docker/runtime.env.example) |
+| `docker-compose.prod.yml` | 服务、端口、环境变量、数据卷与健康检查 |
+| `docker-compose.galfits.yml` | 启用多波段、GPU 和 GalfitS 环境，默认将全局拟合并发设为 1 |
+| `docker-compose.model-dns.yml` | 可选，为 Agent 和对话容器配置内网模型域名及 DNS |
+
+**现有 agentserver 实例**使用 `/srv/astro-workbench/releases/4.2.0-20261221/docker/`，宿主机 8184 映射到平台容器 4173。该实例的 DNS 设置已写入生产 Compose 文件。切换发布目录后，可用下面的命令查找当前配置。
+
+```bash
+docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' astro-workbench-v4-platform-1
+docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' astro-workbench-v4-platform-1
 ```
 
-节点的逻辑归属与历史关系在 SQLite 中维护；物理目录采用现有
-`communication_service` 能直接识别的 `{galaxy_id}/{node_id}/input|output`
-形式。源数据原始版本仍保存在 `source_versions`，不会因 `raw/` 物化而丢失。
+在该实例的部署目录中运行 `./compose.sh ps` 查看状态。修改 `runtime.env` 后，等拟合和对话结束再运行 `./compose.sh up -d --force-recreate agent-runtime chat-service`。该脚本是服务器上的部署包装脚本。新部署请使用仓库 Docker 文档中的 Compose 命令，并保持每次使用的配置文件列表一致。
 
-## 主要环境变量
+## 模型设置
 
-| 变量 | 默认值 |
+账号菜单里的三个用途可分别设置。已保存的个人配置优先，删除对应配置后恢复平台默认值。连接测试用于诊断，失败不会自动切回默认模型。
+
+| 用途 | 个人配置支持的 API 格式 |
 |---|---|
-| `PLATFORM_DB_PATH` | `runtime/platform.sqlite3` |
-| `PLATFORM_STORAGE_ROOT` | 启动脚本设为 `../agent/oss_simulation_database` |
-| `FIT_EXECUTION_MODE` | 启动脚本设为 `remote` |
-| `COMMUNICATION_SERVICE_URL` | `http://127.0.0.1:8010` |
-| `PLATFORM_PUBLIC_URL` | `http://127.0.0.1:4173` |
-| `CHAT_SERVICE_URL` | `http://127.0.0.1:8030` |
+| 拟合 Agent 主流程 | Anthropic、OpenAI 兼容接口（需要工具调用能力） |
+| MCP 图像分析 | OpenAI 兼容接口、Gemini、Vertex Service Account（需要图像输入能力） |
+| 批量审核对话 | Anthropic、OpenAI 兼容接口、Gemini |
+
+详见 [模型 URL、配置生效时机与凭据管理](docs/model-api-settings.md)。排查 404 时，分别检查平台、Agent 和对话容器对模型域名的解析结果。网页连接测试成功也可能遇到容器间 DNS 差异。
+
+## 持久化与验证
+
+本地启动脚本默认将数据库放在 `runtime/platform.sqlite3`，星系文件放在 `../agent/oss_simulation_database`。Docker 默认把宿主机 `/srv/astro-workbench/data` 挂载到 `/data`。
+
+```text
+/data/
+├── platform/platform.sqlite3
+├── platform/model-settings.key
+├── communication/communication_service.sqlite3
+└── storage/{用户名}/{项目名}/{星系ID}/
+    ├── source_versions/{源版本ID}/
+    ├── raw/
+    └── {节点ID}/
+        ├── node.json
+        ├── input/
+        └── output/
+```
+
+备份或迁移时请保留两份数据库、源数据、节点文件和原加密密钥。单独备份部署配置，避免将密钥、数据或含凭据的环境文件提交到 Git。
+
+```bash
+# 在本地平台主机检查服务。若使用宿主机端口映射，请替换 4173。
+curl -fsS http://127.0.0.1:4173/health
+curl -fsS http://127.0.0.1:4173/api/health
+
+# 在已安装平台依赖的开发环境中运行测试
+python -m pip install pytest
+python -m pytest -q tests
+```
+
+`/health` 中的 `single_band_only=false` 表示平台允许多波段上传。验证实际拟合还需检查 Agent、GPU、模板及模型接口，并在运行记录中确认成功的 `fit_round_finished` 事件。
