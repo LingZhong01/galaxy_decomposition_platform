@@ -1,0 +1,13 @@
+# Optional split DNS for model clients. Keep the deployment values in .env.
+x-model-network: &model-network
+  extra_hosts:
+    - "${MODEL_INTERNAL_HOST:?Set MODEL_INTERNAL_HOST}=${MODEL_INTERNAL_IP:?Set MODEL_INTERNAL_IP}"
+  dns:
+    - "${MODEL_INTERNAL_DNS:?Set MODEL_INTERNAL_DNS}"
+    - "${MODEL_FALLBACK_DNS:?Set MODEL_FALLBACK_DNS}"
+
+services:
+  agent-runtime:
+    <<: *model-network
+  chat-service:
+    <<: *model-network

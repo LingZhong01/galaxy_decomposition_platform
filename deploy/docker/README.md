@@ -39,3 +39,34 @@ is retained and passed to the Agent. The Agent uses the original images and
 successful run. Refine can also provide the selected result's `.gssummary`
 as reference. Configure the fitting Agent and image-analysis model in
 `runtime.env` or the platform's model settings.
+
+## Optional DNS settings for internal models
+
+On networks where the same model hostname resolves differently inside and
+outside the lab, add the following variables to the existing Compose `.env`
+beside these files. Replace the example values with the deployment's values.
+Keep any existing image tag, storage and port settings. Leave credentials in
+`runtime.env`. The local `.env` is ignored by Git and must be provisioned
+separately on a new host.
+
+```dotenv
+MODEL_INTERNAL_HOST=model.example.org
+MODEL_INTERNAL_IP=192.0.2.10
+MODEL_INTERNAL_DNS=192.0.2.53
+MODEL_FALLBACK_DNS=192.0.2.54
+```
+
+Append `-f docker-compose.model-dns.yml` after the other Compose files on
+each deployment. For example, validate the GPU configuration with
+
+```sh
+docker compose -f docker-compose.prod.yml -f docker-compose.galfits.yml \
+  -f docker-compose.model-dns.yml config --quiet
+```
+
+Use the same file list with `up -d` to apply it. For CPU deployments omit
+`-f docker-compose.galfits.yml`. Preserve any site-specific port overrides.
+Only `agent-runtime` and `chat-service` receive the hostname mapping and
+ordered DNS servers. The pinned address takes precedence over DNS. Update it
+and recreate both services when the model endpoint moves. Omit the DNS
+override on networks that already resolve the model correctly.
