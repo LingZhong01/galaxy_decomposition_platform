@@ -13,8 +13,9 @@ from PIL import Image
 from test_account_project_capabilities import expect_http_error, load_isolated_app
 
 
+@pytest.mark.parametrize("rounds,expected", [({}, 8), ({"fit_max_round": 2}, 2), ({"fit_max_round": 0}, 0)])
 @pytest.mark.parametrize("fits_dir", ("G1/raw", "G1"), ids=("web-layout", "flat-layout"))
-def test_multiband_upload_records_instruction_and_queues_agent_rounds(monkeypatch, tmp_path, fits_dir):
+def test_multiband_upload_records_instruction_and_queues_agent_rounds(monkeypatch, tmp_path, fits_dir, rounds, expected):
     app = load_isolated_app(monkeypatch, tmp_path)
     monkeypatch.setattr(app, "SINGLE_BAND_ONLY", False)
     def unexpected_single_band_preview(*args):
@@ -79,14 +80,14 @@ Ib4) [PSF/psf_r.fits, 0]
         assert preview_image.size == (768, 768)
     assert preview.is_file()
     task = app.create_fit_task(app.FitTaskIn(
-        project_id=response["project_id"], task_name="Multiband", target_ids=["G1"], fit_max_round=2,
+        project_id=response["project_id"], task_name="Multiband", target_ids=["G1"], **rounds,
     ), BackgroundTasks(), owner)
 
     with app.connect() as conn:
         task_row = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (task["fit_task_id"],)).fetchone()
         node = conn.execute("SELECT * FROM result_nodes WHERE fit_task_id=?", (task["fit_task_id"],)).fetchone()
         target = conn.execute("SELECT * FROM fit_task_targets WHERE fit_task_id=?", (task["fit_task_id"],)).fetchone()
-        assert task_row["fit_max_round"] == 2
+        assert task_row["fit_max_round"] == expected
         assert node["fit_type"] == "AI"
         assert target["effective_instruction"] == "检查 r 波段残差。"
         assert {record["name"] for record in app.parse_json(node["input_dir_file_list"], [])} == {

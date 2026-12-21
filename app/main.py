@@ -1971,7 +1971,7 @@ class FitTaskIn(BaseModel):
     # 0 means that the platform does not impose a fitting-round limit. The
     # Agent/MCP workflow decides when to stop; cancellation and the service
     # process timeout remain available as operational safeguards.
-    fit_max_round: int = Field(default=3, ge=0, le=30)
+    fit_max_round: int | None = Field(default=None, ge=0, le=30)
     entry_source: str = "data_selection"
     source_fit_task_id: str | None = None
     request_id: str | None = Field(default=None, max_length=100)
@@ -2233,6 +2233,9 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
         if len(data_types) != 1:
             raise HTTPException(status_code=422, detail="同一拟合任务不能混合单波段和多波段目标")
         task_data_type = data_types.pop()
+        max_rounds = body.fit_max_round
+        if max_rounds is None:
+            max_rounds = 8 if task_data_type == "multi_band" else 3
         if SINGLE_BAND_ONLY and task_data_type != "single_band":
             raise HTTPException(status_code=422, detail="当前部署仅支持单波段拟合")
         task_name = body.task_name
@@ -2244,7 +2247,7 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
             (
                 fit_task_id, body.project_id, user["user_id"], task_name, "batch" if len(unique_targets) > 1 else "single",
                 body.entry_source, body.source_fit_task_id, body.note, body.common_instruction, "Image Fitting", task_data_type,
-                body.fit_max_round,
+                max_rounds,
                 "Submitted", len(unique_targets), stamp, stamp, stamp,
             ),
         )

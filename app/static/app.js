@@ -253,6 +253,8 @@ async function openFitDialog(targets,fromRow=false){
   fitDialogTargets=targets;
   fitFromRow=fromRow;
   if(fromRow)fitForm.reset();
+  fitRoundMode.value='strict';
+  fitForm.elements.fit_max_round.value=targets[0].data_type==='multi_band'?'8':'3';
   const first=targets[0];
   const single=targets.length===1;
   $('#fit-common-instruction').classList.toggle('hidden',single);

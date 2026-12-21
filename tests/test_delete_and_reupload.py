@@ -37,6 +37,14 @@ def create_task(app, owner, project_id, **kwargs):
     return app.create_fit_task(body, BackgroundTasks(), owner)["fit_task_id"]
 
 
+def test_single_band_round_default(workspace):
+    app, owner = workspace
+    project = import_galaxy(app, owner, b"single")["project_id"]
+    task_id = create_task(app, owner, project)
+    with app.connect() as conn:
+        assert conn.execute("SELECT fit_max_round FROM fit_tasks WHERE fit_task_id=?", (task_id,)).fetchone()[0] == 3
+
+
 def test_same_name_upload_preserves_historical_source_and_nodes(workspace):
     app, owner = workspace
     original = import_galaxy(app, owner, b"original")
