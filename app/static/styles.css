@@ -173,3 +173,19 @@
 
 /* Project export dialog. */
 .export-dialog{width:min(760px,calc(100vw - 32px));padding:0;border:0}.export-dialog-body{display:grid;gap:18px;padding:26px 30px}.export-status,.export-structure{display:grid;gap:8px;padding:18px 20px;border:1px solid #dbe4f0;background:#f8fbff}.export-status b{font-size:18px}.export-status span,.export-structure p{color:var(--muted);margin:0;line-height:1.7}.export-structure h3{margin:0}.export-actions{display:flex;justify-content:flex-end;gap:12px;padding:18px 30px;border-top:1px solid var(--line)}.export-actions form{margin-right:auto}
+
+/* GalfitS round gallery, shared by review, history and comparison. */
+.fit-gallery{width:100%;height:100%;min-width:0;display:flex;flex-direction:column;container-type:inline-size}
+.fit-picture-tabs{background:#f7f9fb;overflow-x:auto;white-space:nowrap;flex:none;padding:6px 10px;border-bottom:1px solid #dce4ed}
+.fit-picture-tabs button{border:1px solid transparent;background:transparent;color:#526273;border-radius:5px;padding:6px 10px}
+.fit-picture-tabs button[aria-pressed=true]{background:#eaf2ff;border-color:#b7d2ff;color:var(--blue)}
+.fit-pictures{flex:1;min-height:0;overflow:auto;padding:10px}
+.fit-pictures.grid-pictures{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;grid-auto-rows:max-content}
+.fit-picture{height:100%;min-height:0;display:flex;flex-direction:column}
+.fit-picture .fit-enlarge{display:flex;align-items:center;justify-content:center;width:100%;flex:1;min-height:0;cursor:zoom-in;padding:0;background:none;border:0}
+.fit-gallery .fit-enlarge img{width:100%;height:100%;max-height:100%;max-width:100%;object-fit:contain}
+.grid-pictures .fit-enlarge{flex:none;aspect-ratio:1.4}
+.fit-picture>div{display:flex;align-items:center;justify-content:center;gap:18px;padding-top:6px}
+.fit-picture .fit-caption,.fit-picture a,.fit-download{color:#d6e7ff;font-size:13px;background:none;border:none;padding:4px}
+.fit-download{position:absolute;left:10px;top:10px;background:#1c2732;border-radius:4px}
+@container (max-width:560px){.fit-pictures.grid-pictures{grid-template-columns:1fr}}

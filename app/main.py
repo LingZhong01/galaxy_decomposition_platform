@@ -16,7 +16,7 @@ import zipfile
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request as UrlRequest, urlopen
@@ -438,6 +438,16 @@ def public_node_payload(row: dict[str, Any]) -> dict[str, Any]:
     node.pop("input_dir", None)
     node.pop("output_dir", None)
     node["preview_url"] = node_preview(node)
+    if node.get("data_type") == "multi_band":
+        node["result_images"] = multiband_images(node["output_dir_file_list"])
+        kinds = {image["kind"] for image in node["result_images"]}
+        if kinds and not node["result_summary"].get("galfits_stage"):
+            if "total" in kinds:
+                node["result_summary"]["galfits_stage"] = "Image-SED"
+            elif "component" in kinds:
+                node["result_summary"]["galfits_stage"] = "SED"
+            elif kinds & {"comparison", "native"}:
+                node["result_summary"]["galfits_stage"] = "Image"
     return node
 
 
@@ -558,6 +568,31 @@ def decorate_node_display_ids(
     for node in nodes:
         node.update(mapping.get(str(node.get("node_id")), {}))
     return nodes
+
+
+def multiband_images(files: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Classify public output URLs only. Preserve group IDs for repeated components."""
+    images = []
+    order = {"comparison": 0, "native": 1, "total": 2, "component": 3, "other": 4}
+    for item in files:
+        name = item.get("name", "")
+        lower = name.lower()
+        if not lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".svg")):
+            continue
+        component = re.fullmatch(r"sed_([^_]+)_(.+?)_result_.*sed_?model.*[.]png", name, re.I)
+        if lower in {"all_bands_comparison.png", "all_bands_comparisonimage_fit.png"}:
+            kind, label = "comparison", "多波段综合对比图"
+        elif component:
+            group, part = component.groups()
+            kind, label = "component", f"{part} · {group}"
+        elif re.search(r"sed_?model.*[.]png$", lower):
+            kind, label = "total", "整体 SED 图"
+        elif lower.endswith("image_fit.png") or "imagefit" in lower:
+            kind, label = "native", "GalfitS 原生拟合图"
+        else:
+            kind, label = "other", name
+        images.append({"kind": kind, "label": label, "name": name, "url": item["url"]})
+    return sorted(images, key=lambda image: (order[image["kind"]], image["name"].lower()))
 
 
 def node_preview(node: dict[str, Any]) -> str | None:
@@ -1962,6 +1997,7 @@ def delete_target(
 
 
 class FitTaskIn(BaseModel):
+    fitting_mode: Literal["All Stages", "Image Fitting", "Image then SED"] | None = None
     project_id: str
     task_name: str | None = Field(default=None, min_length=1, max_length=120)
     target_ids: list[str] = Field(min_length=1)
@@ -1990,6 +2026,7 @@ def fit_task_request_fingerprint(body: FitTaskIn, target_ids: list[str]) -> str:
         },
         "note": body.note.strip(),
         "fit_max_round": body.fit_max_round,
+        **({"fitting_mode": body.fitting_mode} if body.fitting_mode else {}),
         "entry_source": body.entry_source,
         "source_fit_task_id": body.source_fit_task_id,
     }
@@ -2114,6 +2151,9 @@ def create_node(
                     return (1 if match else 0, int(match.group(1)) if match else -1, path.name)
                 selected_feedme = exact[0] if exact else max(feedmes, key=feedme_rank)
             lyrics = [src for src in parent_files if src.suffix.lower() == ".lyric"]
+            if multi_band:
+                image_lyrics = [src for src in lyrics if not src.name.endswith("_for_image_sed_fitting.lyric")]
+                lyrics = image_lyrics or lyrics
             selected_lyric = max(lyrics, key=lambda path: path.stat().st_mtime_ns) if lyrics else None
             for src in parent_files:
                 if multi_band and src.suffix.lower() not in config_suffixes and src.name != GALAXY_STRUCTURE_FILENAME:
@@ -2233,6 +2273,12 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
         if len(data_types) != 1:
             raise HTTPException(status_code=422, detail="同一拟合任务不能混合单波段和多波段目标")
         task_data_type = data_types.pop()
+        fitting_mode = body.fitting_mode or ("All Stages" if task_data_type == "multi_band" else "Image Fitting")
+        if task_data_type != "multi_band" and fitting_mode != "Image Fitting":
+            raise HTTPException(status_code=422, detail="单波段任务仅支持 Image 拟合")
+        minimum = {"All Stages": 3, "Image then SED": 2, "Image Fitting": 1}[fitting_mode]
+        if body.fit_max_round and body.fit_max_round < minimum:
+            raise HTTPException(status_code=422, detail=f"所选拟合阶段至少需要 {minimum} 轮，请提高上限或选择 AI 自行决定")
         max_rounds = body.fit_max_round
         if max_rounds is None:
             max_rounds = 8 if task_data_type == "multi_band" else 3
@@ -2246,7 +2292,7 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
             "INSERT INTO fit_tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 fit_task_id, body.project_id, user["user_id"], task_name, "batch" if len(unique_targets) > 1 else "single",
-                body.entry_source, body.source_fit_task_id, body.note, body.common_instruction, "Image Fitting", task_data_type,
+                body.entry_source, body.source_fit_task_id, body.note, body.common_instruction, fitting_mode, task_data_type,
                 max_rounds,
                 "Submitted", len(unique_targets), stamp, stamp, stamp,
             ),
@@ -2523,6 +2569,8 @@ def execute_remote_target(task: dict[str, Any], target: dict[str, Any], node: di
         if not any(Path(p).suffix.lower() in {".feedme", ".lyric"} for p in input_files):
             raise RuntimeError("远程拟合需要上传 .feedme（单波段）或 .lyric（多波段）配置文件")
     fit_type = node["fit_type"]
+    # Manual one-round review always starts from an image configuration.
+    mode = "Image Fitting" if fit_type == "human" else task["fitting_mode"]
     task_model_profiles = {
         purpose: profile
         for purpose in ("fit_agent", "mcp_analysis")
@@ -2535,13 +2583,13 @@ def execute_remote_target(task: dict[str, Any], target: dict[str, Any], node: di
             "owner": owner["username"] if owner else task["owner_id"], "project_name": project["project_name"] if project else task["project_id"], "galaxy_id": target["galaxy_id"],
             "node_id": node["node_id"], "parent_node_id": node["parent_node_id"], "round_index": node["round_index"],
             "display_name": node["display_name"], "fitting_status": "Pending", "validation_status": "Unverified",
-            "fitting_mode": task["fitting_mode"], "data_type": task["data_type"], "input_dir": node["input_dir"],
+            "fitting_mode": mode, "data_type": task["data_type"], "input_dir": node["input_dir"],
             "output_dir": node["output_dir"], "input_dir_file_list": input_files, "output_dir_file_list": [],
         },
         "fit_type": fit_type,
         "fit_max_round": 1 if fit_type == "human" else task["fit_max_round"],
         "data_type": task["data_type"],
-        "fitting_mode": task["fitting_mode"], "project_name": project["project_name"] if project else task["project_id"], "galaxy_id": target["galaxy_id"],
+        "fitting_mode": mode, "project_name": project["project_name"] if project else task["project_id"], "galaxy_id": target["galaxy_id"],
         "node_id": node["node_id"], "parent_node_id": node["parent_node_id"],
         "platform_callback_url": f"{PLATFORM_PUBLIC_URL}/api/fitting/callbacks",
         "idempotency_key": f"{task['fit_task_id']}:{target['galaxy_id']}:{node['node_id']}",
@@ -2962,6 +3010,7 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
                             "task_name": item["task_name"],
                             "common_instruction": item["common_instruction"],
                             "fit_max_round": item["fit_max_round"],
+                            "fitting_mode": item["fitting_mode"] if item["data_type"] == "multi_band" else None,
                             "entry_source": item["entry_source"],
                             "targets": [
                                 dict(target_row)
@@ -3197,6 +3246,10 @@ def _activity_tool_detail(tool: str, payload: dict[str, Any]) -> tuple[str, str,
     if "run_galfit" in lower:
         fitter = "GalfitS" if "run_galfits" in lower else "GALFIT"
         stage, label = "fitting", f"正在运行 {fitter}"
+        if "run_galfits_image_sed_fitting" in lower:
+            label += " · Image-SED 联合拟合"
+        elif "run_galfits_sed_fitting" in lower:
+            label += " · SED 拟合"
     elif "component_analysis" in lower:
         stage, label = "analyzing", "正在分析模型成分与残差"
     elif "bar_recognition" in lower or "detect_bar" in lower:

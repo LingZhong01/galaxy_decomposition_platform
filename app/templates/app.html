@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>星系成分拟合数据交互平台 4.0</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261217-image-viewer">
+  <link rel="stylesheet" href="/static/styles.css?v=20261222-gallery">
   <link rel="stylesheet" href="/static/task-failures.css?v=20261027-2">
 </head>
 <body>
@@ -91,7 +91,12 @@
     </form>
   </dialog>
 
-  <dialog id="fit-dialog"><form method="dialog" class="dialog-head"><div><h2 id="fit-dialog-title">创建批量拟合任务</h2><p id="fit-target-caption"></p></div><button>×</button></form><form id="fit-form" class="dialog-body"><label>任务名称<input name="task_name" required maxlength="120" value="自动拟合"></label><label id="fit-common-instruction">统一拟合要求<textarea name="common_instruction" placeholder="例如：自动完成 Bulge + Disk 拟合，并检查中心残差。"></textarea></label><p id="fit-multiband-mode" class="muted hidden">Agent 会结合原图、上传的 .lyric 和拟合说明安排首轮，并根据残差决定后续轮次。</p><section class="round-limit-fields"><label>拟合轮次策略<select name="round_limit_mode"><option value="strict">限制总拟合轮次</option><option value="agent">AI 自行决定（不设上限）</option></select></label><label id="fit-max-round-field">总计最大拟合轮次<input name="fit_max_round" type="number" value="3" min="1" max="30"><small>所有实际拟合均计入，包括验证轮次。</small></label></section><label>任务备注<textarea name="note" placeholder="仅用于任务管理，不作为拟合指令"></textarea></label><section id="per-target-instructions" class="instruction-summary"></section><p class="form-error"></p><button class="primary" type="submit">开始批量拟合</button></form></dialog>
+  <dialog id="fit-dialog"><form method="dialog" class="dialog-head"><div><h2 id="fit-dialog-title">创建批量拟合任务</h2><p id="fit-target-caption"></p></div><button>×</button></form><form id="fit-form" class="dialog-body"><label>任务名称<input name="task_name" required maxlength="120" value="自动拟合"></label><label id="fit-common-instruction">统一拟合要求<textarea name="common_instruction" placeholder="例如：自动完成 Bulge + Disk 拟合，并检查中心残差。"></textarea></label><label id="fit-multiband-mode" class="hidden">多波段拟合阶段
+<select name="fitting_mode" disabled>
+<option value="All Stages">全部阶段（Image → SED → Image-SED 联合拟合）</option>
+<option value="Image Fitting">仅 Image 图像拟合</option>
+<option value="Image then SED">拟合至 SED（Image → SED）</option>
+</select><small id="fit-stage-hint"></small></label><section class="round-limit-fields"><label>拟合轮次策略<select name="round_limit_mode"><option value="strict">限制总拟合轮次</option><option value="agent">AI 自行决定（不设上限）</option></select></label><label id="fit-max-round-field">总计最大拟合轮次<input name="fit_max_round" type="number" value="3" min="1" max="30"><small>所有实际拟合均计入，包括验证轮次。</small></label></section><label>任务备注<textarea name="note" placeholder="仅用于任务管理，不作为拟合指令"></textarea></label><section id="per-target-instructions" class="instruction-summary"></section><p class="form-error"></p><button class="primary" type="submit">开始批量拟合</button></form></dialog>
 
   <dialog id="retry-failed-dialog" class="retry-failed-dialog">
     <form method="dialog" class="dialog-head"><div><h2>确认重新拟合失败目标</h2><p id="retry-task-caption"></p></div><button aria-label="关闭">×</button></form>
@@ -153,6 +158,6 @@
   </dialog>
   <dialog id="users-dialog" class="wide-dialog users-dialog"><form method="dialog" class="dialog-head"><div><h2>账号管理</h2><p>忘记密码申请会显示在这里；重置后用户首次登录必须修改临时密码。</p></div><button>×</button></form><div class="users-layout"><form id="create-user-form" class="create-user-panel"><h3>创建账号</h3><label>用户名<input name="username" minlength="3" maxlength="32" required placeholder="例如 zhangsan"></label><label>显示名称<input name="display_name" maxlength="64" required placeholder="例如 张三"></label><label>临时密码<input name="temporary_password" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></label><p class="form-error"></p><button class="primary" type="submit">创建用户</button></form><section class="user-list-panel"><h3>平台账号</h3><div class="table-card"><table class="users-table"><thead><tr><th>用户</th><th>角色</th><th>状态</th><th>密码重置</th><th>最后登录</th><th>操作</th></tr></thead><tbody id="user-rows"></tbody></table></div></section></div></dialog>
   <div id="toast"></div>
-  <script src="/static/app.js?v=20261221-multiband-rounds"></script>
+  <script src="/static/app.js?v=20261222-gallery"></script>
 </body>
 </html>

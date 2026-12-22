@@ -243,10 +243,18 @@ const syncFitRoundMode=()=>{
   const unlimited=fitRoundMode.value==='agent';
   const field=$('#fit-max-round-field');
   $('#fit-multiband-mode').classList.toggle('hidden',!multiBand);
+  const mode=fitForm.elements.fitting_mode;
+  mode.disabled=!multiBand;
+  const reserve=multiBand?({'All Stages':2,'Image then SED':1}[mode.value]||0):0;
+  fitForm.elements.fit_max_round.min=String(1+reserve);
+  $('#fit-stage-hint').textContent=reserve
+    ? 'Agent 先选出最佳图像轮次，再拟合 SED。'+(reserve===2?'联合拟合使用 SED 生成的新 .lyric。':'')+(unlimited?'':'总轮次中为后续阶段预留 '+reserve+' 轮。')
+    : 'Agent 参考初始 .lyric 和拟合说明，根据残差调整图像模型。';
   field.classList.toggle('disabled',unlimited);
   field.querySelector('input').disabled=unlimited;
 };
 fitRoundMode.onchange=syncFitRoundMode;
+fitForm.elements.fitting_mode.onchange=syncFitRoundMode;
 
 async function openFitDialog(targets,fromRow=false){
   if(!targets.length||fitForm.dataset.submitting==='1')return;
@@ -254,6 +262,7 @@ async function openFitDialog(targets,fromRow=false){
   fitFromRow=fromRow;
   if(fromRow)fitForm.reset();
   fitRoundMode.value='strict';
+  fitForm.elements.fitting_mode.value='All Stages';
   fitForm.elements.fit_max_round.value=targets[0].data_type==='multi_band'?'8':'3';
   const first=targets[0];
   const single=targets.length===1;
@@ -311,7 +320,7 @@ fitForm.onsubmit=async event=>{
   ]));
   const payload={
     project_id:targets[0].project_id,target_ids:targets.map(target=>target.galaxy_id),
-    common_instruction:data.common_instruction,note:data.note,
+    common_instruction:data.common_instruction,note:data.note,fitting_mode:data.fitting_mode,
     fit_max_round:data.round_limit_mode==='agent'?0:Number(data.fit_max_round),
     target_instructions:targetInstructions,request_id:fitForm.dataset.requestId,
   };
@@ -340,7 +349,7 @@ function instructionSnapshotHtml(snapshot,compact=false){
   const effective=(snapshot.effective_instruction||'').trim();const common=(snapshot.common_instruction||'').trim();const target=(snapshot.target_instruction||'').trim();
   return `<div class="instruction-audit ${compact?'compact':''}"><div><span>本次执行要求</span><p class="${effective?'':'muted'}">${esc(effective||'未填写文字要求；按配置文件执行')}</p></div><dl><div><dt>统一要求</dt><dd>${esc(common||'无')}</dd></div><div><dt>${snapshot.instruction_mode==='replace'?'Refine 要求':'目标初始要求'}</dt><dd>${esc(target||'无')}</dd></div><div><dt>拟合起点</dt><dd>${esc(snapshot.base_node_id||'源数据')}</dd></div><div><dt>轮次策略</dt><dd>${esc(roundLimitText(snapshot.fit_max_round))}</dd></div></dl></div>`
 }
-function taskAttempts(task){const attempts=task.task_ids||[{fit_task_id:task.fit_task_id,task_status:task.task_status,target_count:task.target_count}];return `<div class="task-attempt-list">${attempts.map((attempt,index)=>{const targets=attempt.targets||[];return `<details class="task-attempt"><summary><span class="attempt-kind">${index===0?'初次执行':`${attempt.entry_source==='restart_stopped'?'重新开始':'重试'} ${index}`}</span><b>${esc(attempt.fit_task_id)}</b>${statusTag(attempt.task_status)}<small>${attempt.target_count} 个目标 · ${formatTime(attempt.created_at)}</small><span class="attempt-config-toggle"><span class="show-label">查看拟合配置</span><span class="hide-label">收起拟合配置</span></span></summary><div class="task-attempt-instructions"><section><span>统一拟合要求</span><p class="${attempt.common_instruction?.trim()?'':'muted'}">${esc(attempt.common_instruction?.trim()||'无')}</p><small>轮次配置：${esc(roundLimitText(attempt.fit_max_round))}</small></section>${targets.map(target=>`<section><header><b>${esc(target.galaxy_id)}</b>${statusTag(target.fitting_status)}</header><span>${target.instruction_mode==='replace'?'本次 Refine 要求':'初始特定拟合要求'}</span><p class="${target.target_instruction?.trim()?'':'muted'}">${esc(target.target_instruction?.trim()||'无')}</p><small>拟合起点：${esc(target.base_node_id||'源数据')}</small></section>`).join('')}</div></details>`}).join('')}</div>`}
+function taskAttempts(task){const attempts=task.task_ids||[{fit_task_id:task.fit_task_id,task_status:task.task_status,target_count:task.target_count}];return `<div class="task-attempt-list">${attempts.map((attempt,index)=>{const targets=attempt.targets||[];return `<details class="task-attempt"><summary><span class="attempt-kind">${index===0?'初次执行':`${attempt.entry_source==='restart_stopped'?'重新开始':'重试'} ${index}`}</span><b>${esc(attempt.fit_task_id)}</b>${statusTag(attempt.task_status)}<small>${attempt.target_count} 个目标 · ${formatTime(attempt.created_at)}</small><span class="attempt-config-toggle"><span class="show-label">查看拟合配置</span><span class="hide-label">收起拟合配置</span></span></summary><div class="task-attempt-instructions"><section><span>统一拟合要求</span><p class="${attempt.common_instruction?.trim()?'':'muted'}">${esc(attempt.common_instruction?.trim()||'无')}</p><small>轮次配置：${esc(roundLimitText(attempt.fit_max_round))}${attempt.fitting_mode?' · '+esc({'All Stages':'全部阶段','Image then SED':'Image → SED','Image Fitting':'仅 Image'}[attempt.fitting_mode]||attempt.fitting_mode):''}</small></section>${targets.map(target=>`<section><header><b>${esc(target.galaxy_id)}</b>${statusTag(target.fitting_status)}</header><span>${target.instruction_mode==='replace'?'本次 Refine 要求':'初始特定拟合要求'}</span><p class="${target.target_instruction?.trim()?'':'muted'}">${esc(target.target_instruction?.trim()||'无')}</p><small>拟合起点：${esc(target.base_node_id||'源数据')}</small></section>`).join('')}</div></details>`}).join('')}</div>`}
 function taskCreatedTime(task){const attempts=task.task_ids||[];const latest=attempts.reduce((value,item)=>Math.max(value,Date.parse(item.created_at)||0),0);return latest||(Date.parse(task.created_at)||0)}
 async function loadTasks(){state.tasks=await api('/api/fit-tasks');state.tasks.sort((a,b)=>taskCreatedTime(b)-taskCreatedTime(a));$('#task-empty').classList.toggle('hidden',state.tasks.length>0);$('.task-table').classList.toggle('hidden',state.tasks.length===0);$('#task-cards').innerHTML=state.tasks.map(t=>{const hasFailure=['Failed','PartialFailed'].includes(t.task_status);const active=(t.active_count||0)>0||t.task_status==='Running';const canReview=t.task_type==='batch'&&((t.success_count||0)>0||['Completed','PartialFailed','PartialCancelled'].includes(t.task_status));const attemptCount=t.attempt_count||t.task_ids?.length||1;const expanded=state.expandedTasks.has(t.fit_task_id);const displayStatus=t.display_status||t.task_status;const detail=`<tr class="task-detail-row ${expanded?'':'hidden'}" data-task-detail="${esc(t.fit_task_id)}"><td colspan="7"><div class="task-inline-detail"><section><h3>执行记录</h3>${taskAttempts(t)}</section>${hasFailure?`<section class="task-failure-details"><div class="failure-title"><b>当前失败详情</b><span>${t.failed_count||t.failure_details?.length||0} 个目标</span></div>${taskFailureDetails(t)}</section>`:''}</div></td></tr>`;const row=`<tr class="task-row"><td><span class="eyebrow">${esc(t.project_name)}</span><b>${esc(t.task_name)}</b><small>${esc(t.common_instruction||'未填写统一拟合要求')}</small></td><td><button class="link-button task-detail-toggle" data-id="${esc(t.fit_task_id)}" aria-expanded="${expanded}">${attemptCount} 个 Task ▾</button></td><td><b>${t.success_count||0} / ${t.target_count}</b><small>${displayStatus==='Finalizing'?'拟合已完成，正在生成最终报告':(t.failed_count?`${t.failed_count} 个失败`:(t.cancelled_count?`${t.cancelled_count} 个已停止`:'目标完成情况'))}</small></td><td><span>Accept <b>${t.accept_count||0}</b></span><span>Refine <b>${t.refine_count||0}</b></span></td><td>${hasFailure?`<button class="task-failure-toggle" data-id="${esc(t.fit_task_id)}" aria-expanded="${expanded}" title="查看失败原因">${statusTag(displayStatus)}</button>`:statusTag(displayStatus)}</td><td>${formatTime(t.latest_activity_at||t.updated_at)}</td><td><div class="task-row-actions">${canReview?`<button class="secondary review-task" data-id="${esc(t.fit_task_id)}">进入审核</button>`:''}${active?`<button class="danger-outline stop-fit-task" data-id="${esc(t.fit_task_id)}" data-count="${t.active_count||t.target_count}">停止任务</button>`:''}${hasFailure?`<button class="primary retry-failed-task" data-id="${esc(t.fit_task_id)}" data-count="${t.failed_count||t.failure_details?.length||0}">重试失败目标</button>`:''}</div></td></tr>`;return row+detail}).join('');const toggleDetail=id=>{const panel=$(`[data-task-detail="${id}"]`);if(!panel)return;const opening=panel.classList.contains('hidden');panel.classList.toggle('hidden',!opening);if(opening)state.expandedTasks.add(id);else state.expandedTasks.delete(id);$$(`[data-id="${id}"]`).filter(button=>button.classList.contains('task-detail-toggle')||button.classList.contains('task-failure-toggle')).forEach(button=>button.setAttribute('aria-expanded',String(opening)))};$$('.task-detail-toggle,.task-failure-toggle').forEach(button=>button.onclick=()=>toggleDetail(button.dataset.id));$$('.review-task').forEach(b=>b.onclick=()=>{state.reviewTask=b.dataset.id;setView('review')});$$('.stop-fit-task').forEach(button=>button.onclick=async()=>{if(!confirm(`确定停止该任务中 ${button.dataset.count} 个正在运行或等待中的目标？未完成节点将被回收。`))return;button.disabled=true;try{const result=await api(`/api/fit-tasks/${button.dataset.id}/stop`,{method:'POST'});toast(result.errors?.length?`已停止 ${result.stopped.length} 个，${result.errors.length} 个未停止`:`任务已停止，共 ${result.stopped.length} 个目标`);await loadTasks()}catch(err){toast(err.message);button.disabled=false}});$$('.retry-failed-task').forEach(button=>button.onclick=async()=>{const count=Number(button.dataset.count||0);if(!confirm(`将使用原配置重新拟合 ${count} 个失败目标，并在当前批次中新增一个执行 Task。是否继续？`))return;button.disabled=true;try{const result=await api(`/api/fit-tasks/${button.dataset.id}/retry-failed`,{method:'POST'});toast(`当前批次已新增执行 Task ${result.fit_task_id}`);await loadTasks()}catch(err){toast(err.message);button.disabled=false}})}
 
@@ -562,7 +571,7 @@ function nodeExecutionLabel(node){return node?(node.display_label||`第 ${node._
 function groupedNodeOptions(nodes,{continueLabel=false}={}){
   return nodeExecutionGroups(nodes).map(group=>{
     const first=group.nodes[0];const groupLabel=`第 ${first._executionIndex} 次拟合${group.taskName?` · ${group.taskName}`:''}`;
-    const options=group.nodes.map(node=>{const branch=node.round_branch?` · 分支 ${node.round_branch}`:'';const label=`第 ${node.round_index} 轮${branch}`;return `<option value="${esc(node.node_id)}">${continueLabel?'从 ':''}${esc(label)}${continueLabel?' 继续':''}</option>`}).join('');
+    const options=group.nodes.map(node=>{const branch=node.round_branch?` · 分支 ${node.round_branch}`:'';const label=`第 ${node.round_index} 轮${branch}${node.result_summary?.galfits_stage?" · "+node.result_summary.galfits_stage:""}`;return `<option value="${esc(node.node_id)}">${continueLabel?'从 ':''}${esc(label)}${continueLabel?' 继续':''}</option>`}).join('');
     return `<optgroup label="${esc(groupLabel)}">${options}</optgroup>`;
   }).join('');
 }
@@ -622,6 +631,7 @@ function renderReviewNode(){
   const aiDifferent=target?.ai_selected_node_id&&target.ai_selected_node_id!==node?.node_id?`<span>AI 推荐节点 <b>${esc(target.ai_selected_node_id)}</b></span>`:'';
   $('#result-meta').innerHTML=node?`<span class="result-node-meta">节点 <small>${esc(node.node_id)}</small></span><span>Reduced χ² <b>${formatMetric(summary.reduced_chisq??summary.chi2_nu)}</b></span><span>BIC <b>${formatMetric(summary.bic_eff??summary.bic)}</b></span>${aiDifferent}<details class="review-instruction-audit" ${state.reviewInstructionOpen?'open':''}><summary><span class="show-label">▸ 查看本轮拟合要求</span><span class="hide-label">▾ 收起本轮拟合要求</span></summary>${instructionSnapshotHtml(node.instruction_snapshot,true)}</details>`:'';
   if(node?.data_type==='multi_band'){
+    if(summary.galfits_stage)$('#result-meta').insertAdjacentHTML('afterbegin',`<span>拟合阶段 <b>${esc(summary.galfits_stage)}</b></span>`);
     const bands=Object.entries(summary.per_band_chisq||{});
     if(bands.length){
       const metrics=bands.map(([band,value])=>`${esc(band)} <b>${formatMetric(value)}</b>`).join(' · ');
@@ -638,7 +648,6 @@ $('#review-next-node').onclick=()=>stepReviewNode(1);
 $('#review-next-target').onclick=()=>{const targets=state.reviewData?.targets||[];const index=targets.findIndex(item=>item.galaxy_id===state.reviewTarget);if(targets[index+1])selectReviewTarget(targets[index+1].galaxy_id)};
 $('#set-review-node').onclick=async()=>{const node=state.viewNode;if(!node||!state.currentReview)return;await api(`/api/fit-tasks/${state.reviewTask}/targets/${state.reviewTarget}/select-node`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({node_id:node.node_id})});toast('已设置为最佳拟合节点');await loadReviewDetail()};
 $('#review-update-indicator').onclick=()=>refreshReviewWorkspace({manual:true});
-async function showReviewTab(tab){state.reviewTab=tab;$$('[data-result-tab]').forEach(button=>button.classList.toggle('active',button.dataset.resultTab===tab));const stage=$('.preview-stage');const image=$('#review-preview');const zoom=$('#review-zoom');const placeholder=$('#preview-placeholder');const text=$('#review-text');const filesPanel=$('#review-files');image.classList.add('hidden');zoom.classList.add('hidden');placeholder.classList.add('hidden');text.classList.add('hidden');filesPanel.classList.add('hidden');stage.classList.toggle('document-view',tab!=='fit');const node=state.viewNode;if(!node){placeholder.textContent='当前目标没有可展示的成功结果';placeholder.classList.remove('hidden');return}if(tab==='fit'){image.src=node.preview_url||'';image.classList.toggle('hidden',!node.preview_url);zoom.classList.toggle('hidden',!node.preview_url);zoom.onclick=()=>openImageModal(node.preview_url,`${state.currentReview.display_name} · 第 ${node.round_index} 轮`);placeholder.textContent='当前节点没有结果预览图';placeholder.classList.toggle('hidden',!!node.preview_url);return}if(tab==='summary'||tab==='analysis'){const type=tab==='summary'?'summary':'agent_analysis';const file=nodeFiles(node).find(item=>item.type===type);text.classList.remove('hidden');if(!file){text.textContent=tab==='summary'?'当前节点没有拟合摘要':'当前节点没有 Agent 分析文件';return}const response=await fetch(file.url);text.textContent=response.ok?await response.text():'文件读取失败';return}filesPanel.classList.remove('hidden');const available=nodeFiles(node);filesPanel.innerHTML=available.length?`<div class="file-buttons">${artifactButtons(node)}</div><div class="inline-file-viewer"></div>`:'<div class="file-list-empty">当前节点没有其他结果文件</div>';if(available.length)bindArtifactButtons(filesPanel,node,filesPanel.querySelector('.inline-file-viewer'))}
 $$('[data-result-tab]').forEach(button=>button.onclick=()=>showReviewTab(button.dataset.resultTab));
 $$('[data-decision]').forEach(b=>b.onclick=async()=>{if(!state.currentReview)return;await api(`/api/fit-tasks/${state.reviewTask}/targets/${state.reviewTarget}/review`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({decision:b.dataset.decision})});toast(`已标记为 ${b.dataset.decision}`);await loadReviewDetail()});
 async function prepareReviewConversation(silent=false){const taskId=state.reviewTask;const galaxyId=state.currentReview?.galaxy_id||'';const preparingKey=`${taskId}:${galaxyId}`;if(state.conversationPreparing&&state.conversationPreparingTask===preparingKey)return state.conversationPreparing;const run=async()=>{const status=$('#chat-ready-status');if(state.reviewTask===taskId&&state.currentReview?.galaxy_id===galaxyId){status.textContent='AI 准备中…';status.className='chat-ready-status preparing';status.title='';state.conversationReady=false}try{const query=galaxyId?`?galaxy_id=${encodeURIComponent(galaxyId)}`:'';const result=await api(`/api/fit-tasks/${taskId}/conversation/prepare${query}`,{method:'POST'});if(state.reviewTask!==taskId||state.currentReview?.galaxy_id!==galaxyId)return false;state.conversationId=result.conversation_id;state.conversationReady=!!result.ready;status.textContent=result.ready?'AI 已就绪':'上下文已整理';status.className=`chat-ready-status ${result.ready?'ready':'warning'}`;if(result.ready){state.preparedReviewTask=result.fit_task_id;state.preparedReviewContext=preparingKey}if(!result.ready&&result.error)status.title=result.error;if(!silent)await loadMessages(taskId,result.conversation_id,galaxyId);return !!result.ready}catch(err){if(state.reviewTask===taskId&&state.currentReview?.galaxy_id===galaxyId){status.textContent='AI 暂不可用';status.className='chat-ready-status warning';status.title=err.message}return false}};const promise=run();state.conversationPreparing=promise;state.conversationPreparingTask=preparingKey;try{return await promise}finally{if(state.conversationPreparing===promise){state.conversationPreparing=null;state.conversationPreparingTask=null}}}
@@ -648,9 +657,60 @@ $('#history-open').onclick=()=>state.reviewTarget&&openHistory(state.reviewData.
 $('#workspace-stop-task').onclick=async event=>{const button=event.currentTarget;button.disabled=true;try{await stopWholeTask(state.reviewTask,button.dataset.count,loadReviewDetail)}catch(err){toast(err.message);button.disabled=false}};
 $('#workspace-retry-failed').onclick=async event=>{const button=event.currentTarget;try{await retryFailedTargets(state.reviewTask,button.dataset.count,async()=>{await loadReviewTasks();await loadReviewDetail()},button)}catch(err){toast(err.message)}};
 
-function nodeFiles(node,includeFitImage=false){const files=[...(node?.input_dir_file_list||[]),...(node?.output_dir_file_list||[])];return includeFitImage?files:files.filter(file=>file.type!=='fit_image')}
+function mountResultGallery(container,node){
+  const pictures=node?.result_images;
+  if(!pictures?.length)return false;
+  const components=pictures.filter(pic=>pic.kind==='component');
+  const gallery=document.createElement('div');
+  gallery.className='fit-gallery';
+  gallery.innerHTML='<div class="fit-picture-tabs" role="group" aria-label="拟合图片"></div><div class="fit-pictures"></div>';
+  const tabs=gallery.firstElementChild, body=gallery.lastElementChild;
+  const choices=components.length?[null,...pictures]:pictures;
+  function select(index){
+    const selected=choices[index];
+    const visible=selected?[selected]:components;
+    Array.from(tabs.children).forEach((button,i)=>button.setAttribute('aria-pressed',String(i===index)));
+    body.classList.toggle('grid-pictures',visible.length>1);
+    body.replaceChildren();
+    body.scrollTop=0;
+    for(const pic of visible){
+      const card=document.createElement('div');
+      card.className='fit-picture';
+      const title=[node.display_name||node.galaxy_id,'第 '+node.round_index+' 轮',node.result_summary?.galfits_stage,pic.label].filter(Boolean).join(' · ');
+      card.innerHTML=`<button type="button" class="fit-enlarge" title="点击放大" aria-label="放大 ${esc(pic.label)}"><img alt="${esc(pic.label)}"></button>
+        <div><button type="button" class="fit-caption">${esc(pic.label)} · ⛶ 放大</button><a href="${esc(pic.url)}?download=1" download="${esc(pic.name)}">下载</a></div>`;
+      const img=card.querySelector('img');
+      img.onerror=()=>{img.alt='图片加载失败 · '+pic.name};
+      img.src=pic.url;
+      card.querySelectorAll('button').forEach(button=>button.onclick=()=>openImageModal(pic.url,title));
+      body.append(card);
+    }
+  }
+  choices.forEach((pic,i)=>{
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent=pic?pic.label:'全部成分 ('+components.length+')';
+    button.title=pic?pic.name:'并排查看所有成分';
+    button.onclick=()=>select(i);
+    tabs.append(button);
+  });
+  tabs.hidden=choices.length===1;
+  select(0);
+  container.append(gallery);
+  return true;
+}
+
+function mountHistoryGallery(panel,node){
+  const preview=panel.querySelector('.node-preview');
+  if(preview&&node.result_images?.length){
+    preview.replaceChildren();
+    mountResultGallery(preview,node);
+  }
+}
+
+function nodeFiles(node,includeFitImage=node?.data_type==="multi_band"){const files=[...(node?.input_dir_file_list||[]),...(node?.output_dir_file_list||[])];return includeFitImage?files:files.filter(file=>file.type!=='fit_image')}
 function artifactKey(file){return `${file?.type||''}:${file?.name||''}:${file?.url||''}`}
-function artifactLabel(file){const exactNameTypes=new Set(['config','constraint','fit_log','fit_instruction','artifact','summary']);if(exactNameTypes.has(file.type)&&file.name)return file.name;const labels={fit_image:'拟合结果图',summary:'summary.md',agent_analysis:'Agent 分析',round_status:'round_status.json',artifact:'结果文件'};return labels[file.type]||file.name||'文件'}
+function artifactLabel(file){const exactNameTypes=new Set(['config','constraint','fit_log','fit_instruction','artifact','summary','fit_image']);if(exactNameTypes.has(file.type)&&file.name)return file.name;const labels={fit_image:'拟合结果图',summary:'summary.md',agent_analysis:'Agent 分析',round_status:'round_status.json',artifact:'结果文件'};return labels[file.type]||file.name||'文件'}
 function artifactButtons(node){return nodeFiles(node).map((file,index)=>`<button data-artifact-index="${index}">${esc(artifactLabel(file))}</button>`).join('')||'<span class="muted">暂无可查看文件</span>'}
 function bindArtifactButtons(container,node,viewer){
   const isReviewPanel=container.id==='review-files';
@@ -666,17 +726,18 @@ function bindArtifactButtons(container,node,viewer){
     if(button){button.classList.add('active');renderArtifactInline(files[index],viewer)}
   }
 }
-async function renderArtifactInline(file,viewer){if(!viewer)return;const name=(file.name||'file').toLowerCase();const url=file.url;viewer.innerHTML='<div class="muted" style="padding:14px">正在读取文件…</div>';if(!url){viewer.innerHTML='<div class="muted" style="padding:14px">文件标识无效</div>';return}if(/\.(png|jpe?g|gif|webp|svg)$/.test(name)){viewer.innerHTML=`<div class="node-preview"><img src="${url}" alt="${esc(file.name)}"><button class="image-zoom" data-zoom-url="${url}" data-zoom-title="${esc(file.name)}">⛶ 放大</button></div>`;bindZoomButtons(viewer);return}if(name.endsWith('.pdf')){viewer.innerHTML=`<iframe title="${esc(file.name)}" src="${url}" style="width:100%;height:340px;border:0"></iframe>`;return}if(/\.(md|txt|json|log|feedme|cons?|constrain|prior|yaml|yml|csv)$/.test(name)||['summary','agent_analysis','working_note','round_status','config','constraint','fit_log'].includes(file.type)){const response=await fetch(url);viewer.innerHTML=response.ok?`<pre>${esc(await response.text())}</pre>`:'<div class="muted" style="padding:14px">文件读取失败</div>';return}viewer.innerHTML=`<div class="download-card"><div><b>${esc(file.name)}</b><div class="muted">该文件需要下载后使用对应软件查看</div></div><a href="${url}?download=1">下载文件</a></div>`}
+async function renderArtifactInline(file,viewer){if(!viewer)return;const name=(file.name||'file').toLowerCase();const url=file.url;viewer.innerHTML='<div class="muted" style="padding:14px">正在读取文件…</div>';if(!url){viewer.innerHTML='<div class="muted" style="padding:14px">文件标识无效</div>';return}if(/\.(png|jpe?g|gif|webp|svg)$/.test(name)){viewer.innerHTML=`<div class="node-preview"><img src="${url}" alt="${esc(file.name)}"><a class="fit-download" href="${esc(url)}?download=1" download="${esc(file.name)}">下载</a><button class="image-zoom" data-zoom-url="${url}" data-zoom-title="${esc(file.name)}">⛶ 放大</button></div>`;bindZoomButtons(viewer);return}if(name.endsWith('.pdf')){viewer.innerHTML=`<iframe title="${esc(file.name)}" src="${url}" style="width:100%;height:340px;border:0"></iframe>`;return}if(/\.(md|txt|json|log|feedme|cons?|constrain|prior|yaml|yml|csv)$/.test(name)||['summary','agent_analysis','working_note','round_status','config','constraint','fit_log'].includes(file.type)){const response=await fetch(url);viewer.innerHTML=response.ok?`<pre>${esc(await response.text())}</pre>`:'<div class="muted" style="padding:14px">文件读取失败</div>';return}viewer.innerHTML=`<div class="download-card"><div><b>${esc(file.name)}</b><div class="muted">该文件需要下载后使用对应软件查看</div></div><a href="${url}?download=1">下载文件</a></div>`}
 
 // The node dropdown is a preview control.  It does not change the review
 // result until the user explicitly clicks "设置最佳拟合节点".
 async function showReviewTab(tab){
   state.reviewTab=tab;$$('[data-result-tab]').forEach(button=>button.classList.toggle('active',button.dataset.resultTab===tab));
   const stage=$('.preview-stage');const image=$('#review-preview');const zoom=$('#review-zoom');const placeholder=$('#preview-placeholder');const text=$('#review-text');const filesPanel=$('#review-files');const activityPanel=$('#review-activity');
+  stage.querySelector('.fit-gallery')?.remove();
   image.classList.add('hidden');zoom.classList.add('hidden');placeholder.classList.add('hidden');text.classList.add('hidden');filesPanel.classList.add('hidden');activityPanel.classList.add('hidden');stage.classList.toggle('document-view',tab!=='fit');
   if(tab==='activity'){activityPanel.classList.remove('hidden');renderTargetActivity();return}
   const node=state.viewNode;if(!node){const target=state.currentReview;if(target?.fitting_status==='Failed'){placeholder.innerHTML=`<div class="fit-error-state"><b>拟合失败</b><p>${esc(target.error_message||'未记录具体错误信息')}</p><span>可点击页面上方“重新拟合失败目标”再次提交。</span></div>`}else if(target?.fitting_status==='Cancelled'){placeholder.textContent='该目标已停止，未生成可审核结果'}else{placeholder.textContent=target?.fitting_status==='Running'?'拟合正在进行，完成后结果会自动显示':'当前目标还没有可展示的成功结果'}placeholder.classList.remove('hidden');return}
-  if(tab==='fit'){image.src=node.preview_url||'';image.classList.toggle('hidden',!node.preview_url);zoom.classList.toggle('hidden',!node.preview_url);zoom.onclick=()=>openImageModal(node.preview_url,`${state.currentReview.display_name} · 第 ${node.round_index} 轮`);placeholder.textContent='当前节点没有结果预览图';placeholder.classList.toggle('hidden',!!node.preview_url);return}
+  if(tab==='fit'){if(mountResultGallery(stage,node))return;image.src=node.preview_url||'';image.classList.toggle('hidden',!node.preview_url);zoom.classList.toggle('hidden',!node.preview_url);zoom.onclick=()=>openImageModal(node.preview_url,`${state.currentReview.display_name} · 第 ${node.round_index} 轮`);placeholder.textContent='当前节点没有结果预览图';placeholder.classList.toggle('hidden',!!node.preview_url);return}
   if(tab==='summary'||tab==='analysis'){const type=tab==='summary'?'summary':'agent_analysis';const file=nodeFiles(node).find(item=>item.type===type);text.classList.remove('hidden');if(!file){text.textContent=tab==='summary'?'当前节点没有拟合摘要':'当前节点没有 Agent 分析文件';return}const response=await fetch(file.url);if(response.ok){const content=await response.text();text.innerHTML=file.name?.toLowerCase().endsWith('.gssummary')?`<pre>${esc(content)}</pre>`:renderMarkdown(content)}else{text.textContent='文件读取失败'}return}
   filesPanel.classList.remove('hidden');const available=nodeFiles(node);filesPanel.innerHTML=available.length?`<div class="file-buttons">${artifactButtons(node)}</div><div class="inline-file-viewer"></div>`:'<div class="file-list-empty">当前节点没有其他结果文件</div>';if(available.length)bindArtifactButtons(filesPanel,node,filesPanel.querySelector('.inline-file-viewer'));
 }
@@ -719,12 +780,13 @@ function renderHistoryDetail(){
   const history=state.history;const node=history?.data.nodes.find(item=>item.node_id===history.selectedNodeId);if(!node){$('#history-detail').innerHTML='<div class="empty">点击节点查看详细信息</div>';return}
   const summary=node.result_summary||{};const components=(summary.model_components||[]).join(' + ')||'—';
   $('#history-detail').innerHTML=`<div class="history-detail-heading"><strong>${esc(node.display_label||`第 ${node.round_index} 轮`)}</strong><div class="node-status-badges">${historyBadges(node.node_id,history)}</div></div><small class="history-node-id">节点 ${esc(node.node_id)}</small><span class="muted">父节点：${esc(node.parent_display_id||node.parent_node_id||'源数据')}</span><div class="node-preview">${node.preview_url?`<img src="${esc(node.preview_url)}" alt="${esc(node.node_id)} 拟合结果"><button class="image-zoom" data-zoom-url="${esc(node.preview_url)}" data-zoom-title="${esc(node.display_label||node.node_id)} · 拟合结果">⛶ 放大</button>`:'<span>暂无结果预览图</span>'}</div><div class="metric-grid"><div><span>Reduced χ²</span><b>${formatMetric(summary.reduced_chisq??summary.chi2_nu)}</b></div><div><span>BIC_eff</span><b>${formatMetric(summary.bic_eff??summary.bic)}</b></div><div><span>模型成分</span><b>${esc(components)}</b></div><div><span>收敛状态</span><b>${esc(summary.convergence_status||node.fitting_status)}</b></div></div><section class="node-instruction-section"><h4>本轮拟合要求</h4>${instructionSnapshotHtml(node.instruction_snapshot)}</section><div class="file-section"><h4>节点配置与结果文件</h4><div class="file-buttons">${artifactButtons(node)}</div><div class="inline-file-viewer"></div></div>${history.allowSelect&&node.fitting_status==='Success'?`<button class="primary" id="detail-select-node">设为本次审核结果</button>`:''}`;
+  mountHistoryGallery($('#history-detail'),node);
   bindZoomButtons($('#history-detail'));bindArtifactButtons($('#history-detail'),node,$('#history-detail').querySelector('.inline-file-viewer'));const select=$('#detail-select-node');if(select)select.onclick=async()=>{await api(`/api/fit-tasks/${state.reviewTask}/targets/${history.data.target.galaxy_id}/select-node`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({node_id:node.node_id})});$('#history-dialog').close();toast('已切换当前审核节点');await loadReviewDetail()};
 }
 function toggleCompare(nodeId){const picked=state.history.compare;if(picked.has(nodeId))picked.delete(nodeId);else if(picked.size<2)picked.add(nodeId);else{toast('一次最多比较两个节点');return}renderHistory()}
 function updateCompareBar(){const ids=[...(state.history?.compare||[])];const labels=ids.map(id=>state.history?.data?.nodes?.find(node=>node.node_id===id)?.display_label||id);$('#compare-caption').textContent=labels.length?labels.join(' ↔ '):'尚未选择比较节点';$('#compare-open').disabled=ids.length!==2}
 $('#history-dialog').onkeydown=event=>{if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key)||['INPUT','TEXTAREA','SELECT'].includes(event.target.tagName))return;event.preventDefault();navigateHistoryTree(event.key)};
-$('#compare-open').onclick=()=>{const nodes=[...state.history.compare].map(id=>state.history.data.nodes.find(node=>node.node_id===id)).filter(Boolean);if(nodes.length!==2)return;$('#compare-title').textContent=`${state.history.data.target.display_name} · 两个拟合节点比较`;$('#compare-content').innerHTML=nodes.map(compareColumn).join('');bindZoomButtons($('#compare-content'));$('#compare-content').querySelectorAll('.compare-column').forEach((column,index)=>bindArtifactButtons(column,nodes[index],column.querySelector('.inline-file-viewer')));$('#compare-dialog').showModal()};
+$('#compare-open').onclick=()=>{const nodes=[...state.history.compare].map(id=>state.history.data.nodes.find(node=>node.node_id===id)).filter(Boolean);if(nodes.length!==2)return;$('#compare-title').textContent=`${state.history.data.target.display_name} · 两个拟合节点比较`;$('#compare-content').innerHTML=nodes.map(compareColumn).join('');bindZoomButtons($('#compare-content'));$('#compare-content').querySelectorAll('.compare-column').forEach((column,index)=>{mountHistoryGallery(column,nodes[index]);bindArtifactButtons(column,nodes[index],column.querySelector('.inline-file-viewer'))});$('#compare-dialog').showModal()};
 function compareColumn(node){const summary=node.result_summary||{};return `<section class="compare-column"><header><strong>${esc(node.display_label||`第 ${node.round_index} 轮`)}</strong><small class="history-node-id">节点 ${esc(node.node_id)}</small><span class="muted">父节点：${esc(node.parent_display_id||node.parent_node_id||'源数据')}</span></header><div class="node-preview">${node.preview_url?`<img src="${esc(node.preview_url)}" alt="拟合结果"><button class="image-zoom" data-zoom-url="${esc(node.preview_url)}" data-zoom-title="${esc(node.display_label||node.node_id)} · 拟合结果">⛶ 放大</button>`:'<span>暂无结果预览图</span>'}</div><div class="metric-grid"><div><span>Reduced χ²</span><b>${formatMetric(summary.reduced_chisq??summary.chi2_nu)}</b></div><div><span>BIC_eff</span><b>${formatMetric(summary.bic_eff??summary.bic)}</b></div><div><span>模型成分</span><b>${esc((summary.model_components||[]).join(' + ')||'—')}</b></div><div><span>收敛状态</span><b>${esc(summary.convergence_status||node.fitting_status)}</b></div></div><div class="file-section"><h4>节点文件</h4><div class="file-buttons">${artifactButtons(node)}</div><div class="inline-file-viewer"></div></div></section>`}
 
 async function submitReviewRefit(fitTaskId,galaxyIds,button,refineInstructions=null,baseNodeIds=null){
