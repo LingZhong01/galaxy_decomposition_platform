@@ -26,3 +26,16 @@ def test_small_preview_is_separate_from_original(workspace):
     assert path.read_bytes() == original
     assert app.list_thumbnail(str(path)).body == response.body
     assert app._list_jpeg.cache_info().hits == 1
+
+
+def test_review_preview_preserves_original_and_reuses_encoded_bytes(workspace):
+    app, _ = workspace
+    path = app.STORAGE_ROOT / "chart.png"
+    Image.effect_noise((1500, 1200), 70).convert("RGB").save(path)
+    original = path.read_bytes()
+    response = app.review_preview(str(path))
+    assert Image.open(io.BytesIO(response.body)).size == (1025, 820)
+    assert len(response.body) < len(original)
+    assert app.review_preview(str(path)).body == response.body
+    assert app._review_preview.cache_info().hits == 1
+    assert path.read_bytes() == original

@@ -5411,6 +5411,39 @@ def source_artifact(
     raise HTTPException(status_code=404, detail="文件不存在或不属于该源数据版本")
 
 
+@lru_cache(maxsize=192)
+def _review_preview(path: Path, modified_ns: int, size: int) -> tuple[bytes, str]:
+    """Bound the review canvas payload without altering scientific source files."""
+    with Image.open(path) as image:
+        image.thumbnail((1050, 820), Image.Resampling.LANCZOS)
+        if image.mode in ("RGBA", "LA") or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            rgb = Image.new("RGB", rgba.size, "white")
+            rgb.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            rgb = image.convert("RGB")
+        out = io.BytesIO()
+        try:
+            rgb.save(out, "WEBP", quality=84, method=3)
+            return out.getvalue(), "image/webp"
+        except KeyError:
+            rgb.save(out, "JPEG", quality=86)
+            return out.getvalue(), "image/jpeg"
+
+
+def review_preview(path_value: str) -> Response:
+    path = storage_path(path_value)
+    try:
+        stat = path.stat()
+        if stat.st_size > 65536:
+            content, mime = _review_preview(path, stat.st_mtime_ns, stat.st_size)
+            if len(content) < stat.st_size:
+                return Response(content, media_type=mime, headers={"Cache-Control": "private, max-age=300", "Vary": "Cookie"})
+    except (OSError, ValueError, Image.DecompressionBombError):
+        pass
+    return artifact_response(path_value, False)
+
+
 @app.get(
     "/api/projects/{project_id}/targets/{galaxy_id}/nodes/{node_id}/artifacts/{requested_artifact_id}"
 )
@@ -5421,6 +5454,7 @@ def node_artifact(
     requested_artifact_id: str,
     download: bool = False,
     user: dict[str, Any] = Depends(workspace_user),
+    preview: bool = False,
 ):
     accessible_project(project_id, user["user_id"])
     with connect() as conn:
@@ -5440,6 +5474,8 @@ def node_artifact(
         )
     for path_value in dict.fromkeys(candidates):
         if artifact_id(node_id, path_value) == requested_artifact_id:
+            if preview and not download and Path(path_value).suffix.lower() in {".png", ".jpg", ".jpeg"}:
+                return review_preview(path_value)
             return artifact_response(path_value, download)
     raise HTTPException(status_code=404, detail="文件不存在或不属于该拟合节点")
 
