@@ -114,7 +114,12 @@ function targetKey(target){return `${target.project_id}::${target.galaxy_id}`}
 function selectedTargets(){return state.targets.filter(target=>state.selected.has(targetKey(target)))}
 function statusTag(value){const labels={Finalizing:'运行中',Running:'运行中',Pending:'运行中',CancelRequested:'运行中',Cancelled:'已停止',PartialCancelled:'部分停止',Completed:'成功',Success:'成功',Failed:'失败',PartialFailed:'部分失败',Unreviewed:'未审核'};const cls=String(value||'pending').toLowerCase();return `<span class="tag ${cls}">${esc(labels[value]||value||'—')}</span>`}
 function isActiveFitStatus(value){return ['Pending','Running','Finalizing','CancelRequested'].includes(value)}
-function setView(name){if(name!=='review')closeReviewStreams();$$('.view').forEach(v=>v.classList.toggle('active',v.id===`view-${name}`));$$('.topbar nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===(name==='review'?'tasks':name)));location.hash=name;if(name==='tasks')loadTasks();if(name==='review'){requestAnimationFrame(normalizeReviewLayout);loadReviewTasks()}}
+function setView(name){if(name!=='review')closeReviewStreams();$$('.view').forEach(v=>v.classList.toggle('active',v.id===`view-${name}`));$$('.topbar nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===(name==='review'?'tasks':name)));location.hash=name;
+  if(name==='data'&&!state.dataStarted){
+    state.dataStarted=true;
+    Promise.all([loadProjectOptions(),loadTargets()]).catch(error=>{state.dataStarted=false;toast(error.message)});
+  }
+  if(name==='tasks')loadTasks();if(name==='review'){requestAnimationFrame(normalizeReviewLayout);loadReviewTasks()}}
 $$('[data-view]').forEach(b=>b.onclick=()=>setView(b.dataset.view));$$('[data-view-jump]').forEach(b=>b.onclick=()=>setView(b.dataset.viewJump));
 
 const REVIEW_LAYOUT_DEFAULTS={left:270,right:430};
@@ -147,7 +152,9 @@ function initReviewSplitters(){
   window.addEventListener('resize',normalizeReviewLayout);
 }
 
-async function boot(){const me=await api('/api/me');state.me=me;if(me.must_change_password){location.href='/change-password';return}$('#account-name').textContent=me.display_name;$('#user-management-open').classList.toggle('hidden',me.role!=='admin');initReviewSplitters();$('#project-select').onchange=()=>{state.project=$('#project-select').value;state.selected.clear();state.targetInstructions.clear();syncDataScopeControls();loadTargets()};await loadProjectOptions();await loadTargets();connectGlobalStatusStream();const initial=location.hash.slice(1)||'data';setView(['data','tasks','review'].includes(initial)?initial:'data')}
+async function boot(){const me=await api('/api/me');state.me=me;if(me.must_change_password){location.href='/change-password';return}$('#account-name').textContent=me.display_name;$('#user-management-open').classList.toggle('hidden',me.role!=='admin');initReviewSplitters();$('#project-select').onchange=()=>{state.project=$('#project-select').value;state.selected.clear();state.targetInstructions.clear();syncDataScopeControls();loadTargets()};const initial=location.hash.slice(1)||'data';
+  setView(['data','tasks','review'].includes(initial)?initial:'data');
+  connectGlobalStatusStream()}
 
 $('#change-password-open').onclick=()=>{$('#password-form').reset();$('#password-form .form-error').textContent='';$('#password-dialog').showModal()};
 $('#password-form').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget;const error=form.querySelector('.form-error');error.textContent='';try{await api('/api/change-password',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});$('#password-dialog').close();form.reset();toast('密码修改成功，其他登录会话已失效')}catch(err){error.textContent=err.message}};
@@ -190,7 +197,7 @@ function renderTargets(){
   $('#target-empty').classList.toggle('hidden',targets.length>0);
   $('#target-empty b').textContent=state.dataScope==='owned'?'还没有星系数据':'还没有共享项目数据';
   $('#target-empty span').textContent=state.dataScope==='owned'?'上传 image、sigma、PSF、mask 和可选的 feedme 文件后即可创建批量拟合。':'项目所有者添加你为成员后，共享数据会显示在这里。';
-  $('#target-rows').innerHTML=targets.map(t=>{const owned=state.dataScope==='owned'&&t.access_role==='owner';const key=targetKey(t);const instruction=state.targetInstructions.get(key)||'';const updated=t.latest_task_updated_at||t.updated_at||'';const latestStatus=t.latest_task_status==='Success'?'Completed':(t.latest_task_status||'未拟合');const active=owned&&isActiveFitStatus(t.latest_task_status)&&t.latest_fit_task_id;const instructionCell=owned?`<div class="row-instruction ${instruction?'has-value':''}" data-instruction-box="${esc(key)}"><button type="button" class="row-instruction-toggle" data-target-key="${esc(key)}">${instruction?'✓ 已添加初始要求':'+ 添加初始要求'}</button><textarea class="${instruction?'':'hidden'}" data-row-instruction="${esc(key)}" placeholder="首次任务中仅应用于该星系；后续 Refine 另行记录">${esc(instruction)}</textarea></div>`:'<span class="tag">只读</span>';const thumbnail=t.thumbnail_url?`<button class="source-thumb-button" type="button" data-zoom-url="${esc(t.thumbnail_url)}" data-zoom-title="${esc(t.display_name)} · 原始图像"><img loading="lazy" src="${esc(t.thumbnail_url)}" alt="${esc(t.display_name)} 原始图像"></button>`:`<div class="source-thumb-empty" title="${esc(t.thumbnail_error||'尚未生成原图预览')}">暂无预览</div>`;return `<tr><td><input class="target-check" type="checkbox" value="${esc(key)}" ${state.selected.has(key)?'checked':''}></td><td><div class="target-main"><div><strong>${esc(t.display_name)}</strong><small>${esc(t.galaxy_id)}</small></div></div></td><td>${thumbnail}</td><td><b>${t.data_type==='single_band'?'单波段':'多波段'}</b></td><td><b>${esc(t.project_name)}</b>${owned?'':`<small>所有者：${esc(t.owner_username)}</small>`}</td><td><div class="history-cell"><b>${t.result_count} 个结果</b><small>完整节点关系</small><button class="link-button history-from-data" data-target="${esc(t.galaxy_id)}" data-project="${esc(t.project_id)}">查看历史 →</button></div></td><td>${t.accepted_node_id?`<b>${esc(t.accepted_node_id)}</b>`:'<span class="muted">尚未接受结果</span>'}</td><td>${instructionCell}</td><td>${statusTag(latestStatus)}</td><td>${formatTime(updated)}</td><td>${owned?`<div class="target-row-actions">${active?`<button class="danger-outline stop-one-target" data-task="${esc(t.latest_fit_task_id)}" data-target="${esc(t.galaxy_id)}">停止</button>`:''}<button type="button" class="link-button fit-one-target" data-target-key="${esc(key)}">拟合</button><button class="link-button delete-target" data-project="${esc(t.project_id)}" data-target="${esc(t.galaxy_id)}" data-name="${esc(t.display_name)}">删除</button></div>`:'—'}</td></tr>`}).join('');
+  $('#target-rows').innerHTML=targets.map(t=>{const owned=state.dataScope==='owned'&&t.access_role==='owner';const key=targetKey(t);const instruction=state.targetInstructions.get(key)||'';const updated=t.latest_task_updated_at||t.updated_at||'';const latestStatus=t.latest_task_status==='Success'?'Completed':(t.latest_task_status||'未拟合');const active=owned&&isActiveFitStatus(t.latest_task_status)&&t.latest_fit_task_id;const instructionCell=owned?`<div class="row-instruction ${instruction?'has-value':''}" data-instruction-box="${esc(key)}"><button type="button" class="row-instruction-toggle" data-target-key="${esc(key)}">${instruction?'✓ 已添加初始要求':'+ 添加初始要求'}</button><textarea class="${instruction?'':'hidden'}" data-row-instruction="${esc(key)}" placeholder="首次任务中仅应用于该星系；后续 Refine 另行记录">${esc(instruction)}</textarea></div>`:'<span class="tag">只读</span>';const thumbnail=t.thumbnail_url?`<button class="source-thumb-button" type="button" data-zoom-url="${esc(t.thumbnail_url)}" data-zoom-title="${esc(t.display_name)} · 原始图像"><img loading="lazy" decoding="async" src="${esc(t.thumbnail_url)}?compact=true" alt="${esc(t.display_name)} 原始图像"></button>`:`<div class="source-thumb-empty" title="${esc(t.thumbnail_error||'尚未生成原图预览')}">暂无预览</div>`;return `<tr><td><input class="target-check" type="checkbox" value="${esc(key)}" ${state.selected.has(key)?'checked':''}></td><td><div class="target-main"><div><strong>${esc(t.display_name)}</strong><small>${esc(t.galaxy_id)}</small></div></div></td><td>${thumbnail}</td><td><b>${t.data_type==='single_band'?'单波段':'多波段'}</b></td><td><b>${esc(t.project_name)}</b>${owned?'':`<small>所有者：${esc(t.owner_username)}</small>`}</td><td><div class="history-cell"><b>${t.result_count} 个结果</b><small>完整节点关系</small><button class="link-button history-from-data" data-target="${esc(t.galaxy_id)}" data-project="${esc(t.project_id)}">查看历史 →</button></div></td><td>${t.accepted_node_id?`<b>${esc(t.accepted_node_id)}</b>`:'<span class="muted">尚未接受结果</span>'}</td><td>${instructionCell}</td><td>${statusTag(latestStatus)}</td><td>${formatTime(updated)}</td><td>${owned?`<div class="target-row-actions">${active?`<button class="danger-outline stop-one-target" data-task="${esc(t.latest_fit_task_id)}" data-target="${esc(t.galaxy_id)}">停止</button>`:''}<button type="button" class="link-button fit-one-target" data-target-key="${esc(key)}">拟合</button><button class="link-button delete-target" data-project="${esc(t.project_id)}" data-target="${esc(t.galaxy_id)}" data-name="${esc(t.display_name)}">删除</button></div>`:'—'}</td></tr>`}).join('');
   bindZoomButtons($('#target-rows'));
   $$('.target-check').forEach(el=>el.onchange=()=>{if(el.checked){const target=state.targets.find(item=>targetKey(item)===el.value);const selectedProject=selectedTargets()[0]?.project_id;if(selectedProject&&target?.project_id!==selectedProject){el.checked=false;toast('一次操作只能选择同一项目的星系');return}state.selected.add(el.value)}else state.selected.delete(el.value);updateSelection()});
   $$('.row-instruction-toggle').forEach(button=>button.onclick=()=>{const textarea=$(`[data-row-instruction="${button.dataset.targetKey}"]`);textarea.classList.toggle('hidden');if(!textarea.classList.contains('hidden'))textarea.focus()});
@@ -201,21 +208,43 @@ function renderTargets(){
   $$('.delete-target').forEach(button=>button.onclick=async()=>{if(!confirm(`确定删除 ${button.dataset.name}？\n\n删除后可在同一项目上传相同 GalaxyID 和文件名。已有拟合记录及其输入会保留，可在对应任务中查看。`))return;button.disabled=true;try{await api(`/api/projects/${button.dataset.project}/targets/${encodeURIComponent(button.dataset.target)}`,{method:'DELETE'});state.selected.delete(`${button.dataset.project}::${button.dataset.target}`);state.targetInstructions.delete(`${button.dataset.project}::${button.dataset.target}`);toast(`${button.dataset.name} 已删除`);await loadProjectOptions(state.project);await loadTargets()}catch(err){toast(err.message);button.disabled=false}});updateSelection();
 }
 function updateSelection(){const selected=selectedTargets();const active=selected.filter(target=>isActiveFitStatus(target.latest_task_status)&&target.latest_fit_task_id);$('#fit-open').disabled=state.dataScope!=='owned'||!state.selected.size;$('#export-open').disabled=!state.selected.size;$('#selected-count').textContent=state.selected.size?`(${state.selected.size})`:'';$('#stop-selected').disabled=!active.length;$('#stop-selected').textContent=active.length?`停止选中目标 (${active.length})`:'停止选中目标';$('#data-summary').textContent=state.dataScope==='owned'?`${state.targets.length} 个目标 · ${state.selected.size} 个已选`:`${state.targets.length} 个共享目标 · ${state.selected.size} 个已选`}
-$('#target-search').oninput=renderTargets;$('#select-all').onchange=e=>{if(e.target.checked&&!state.project){e.target.checked=false;toast('请先选择一个 Project name，再进行项目内全选');return}state.targets.forEach(t=>e.target.checked?state.selected.add(targetKey(t)):state.selected.delete(targetKey(t)));renderTargets()};
+let searchTimer;
+$('#target-search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(renderTargets,150)};$('#select-all').onchange=e=>{if(e.target.checked&&!state.project){e.target.checked=false;toast('请先选择一个 Project name，再进行项目内全选');return}state.targets.forEach(t=>e.target.checked?state.selected.add(targetKey(t)):state.selected.delete(targetKey(t)));renderTargets()};
+async function requestExport(url,options={},retry=true){
+  let response;
+  try{response=await fetch(url,options)}
+  catch(error){
+    if(retry){await new Promise(resolve=>setTimeout(resolve,1200));return requestExport(url,options,false)}
+    throw new Error('网络连接中断，请检查网络后重新打开导出窗口')
+  }
+  if(response.status===401){location.href='/login';throw new Error('请先登录')}
+  const data=await response.json().catch(()=>null);
+  // Repeating the same snapshot reuses its pending or ready export job.
+  if(!data && retry && [404,502,503,504].includes(response.status)){
+    await new Promise(resolve=>setTimeout(resolve,1200));
+    return requestExport(url==='/api/exports'?'/api/data-bundles':url,options,false);
+  }
+  if(!response.ok||!data?.export_id){
+    throw new Error(typeof data?.detail==='string'?data.detail:'导出请求异常（HTTP '+response.status+'，'+url+'），请检查访问入口或网络代理');
+  }
+  return data;
+}
 async function waitForExport(exportId){
   const status=$('#export-status'),error=$('#export-error');
-  for(let attempt=0;attempt<240;attempt++){
-    const job=await api(`/api/exports/${encodeURIComponent(exportId)}`);
+  for(let attempt=0;attempt<660;attempt++){
+    if(!$('#export-dialog').open||state.exportId!==exportId)return;
+    const job=await requestExport(`/api/exports/${encodeURIComponent(exportId)}`);
+    if(state.exportId!==exportId)return;
     if(job.status==='Ready'){
-      state.currentExport=job;status.innerHTML=`<b>ZIP 已准备完成</b><span>${job.file_name} · ${job.file_size?`${(job.file_size/1024/1024).toFixed(2)} MB`:'大小未知'} · SHA256 ${esc((job.sha256||'').slice(0,16))}…</span>`;$('#export-download').disabled=false;$('#export-script').disabled=false;return job
+      state.currentExport=job;status.innerHTML=`<b>ZIP 已准备完成</b><span>${esc(job.file_name)} · ${job.file_size?`${(job.file_size/1024/1024).toFixed(2)} MB`:'大小未知'} · SHA256 ${esc((job.sha256||'').slice(0,16))}…</span>`;$('#export-download').disabled=false;$('#export-script').disabled=false;return job
     }
     if(job.status==='Failed'){throw new Error(job.error_message||'导出失败')}
     status.innerHTML=`<b>${job.status==='Building'?'正在整理文件与节点关系…':'正在排队准备导出…'}</b><span>源数据只保存一份，拟合节点按 fit-XX / round-XX[-分支] 整理。</span>`;
-    await new Promise(resolve=>setTimeout(resolve,750));
+    await new Promise(resolve=>setTimeout(resolve,attempt<40?750:3000));
   }
   error.textContent='导出准备时间较长，请稍后重新打开并重试。';throw new Error(error.textContent)
 }
-$('#export-open').onclick=async()=>{const targets=selectedTargets();if(!targets.length)return;const projectIds=[...new Set(targets.map(target=>target.project_id))];if(projectIds.length!==1){toast('一次只能导出同一项目的星系');return}state.currentExport=null;$('#export-caption').textContent=`${targets[0].project_name} · ${targets.length} 个星系`;$('#export-error').textContent='';$('#export-download').disabled=true;$('#export-script').disabled=true;$('#export-status').innerHTML='<b>正在创建独立导出批次…</b><span>每个批次使用独立目录，并包含 export-manifest.json；不会在脚本中写入用户名或密码。</span>';$('#export-dialog').showModal();try{const result=await api('/api/exports',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({project_id:projectIds[0],galaxy_ids:targets.map(target=>target.galaxy_id)})});if(result.reused)$('#export-status').innerHTML='<b>正在复用内容完全相同的有效导出…</b><span>相同数据快照不会重复打包。</span>';await waitForExport(result.export_id)}catch(err){$('#export-error').textContent=err.message}};
+$('#export-open').onclick=async()=>{const targets=selectedTargets();if(!targets.length)return;const projectIds=[...new Set(targets.map(target=>target.project_id))];if(projectIds.length!==1){toast('一次只能导出同一项目的星系');return}state.currentExport=null;state.exportId=null;$('#export-caption').textContent=`${targets[0].project_name} · ${targets.length} 个星系`;$('#export-error').textContent='';$('#export-download').disabled=true;$('#export-script').disabled=true;$('#export-status').innerHTML='<b>正在创建独立导出批次…</b><span>每个批次使用独立目录，并包含 export-manifest.json；不会在脚本中写入用户名或密码。</span>';$('#export-dialog').showModal();try{const result=await requestExport('/api/exports',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({project_id:projectIds[0],galaxy_ids:targets.map(target=>target.galaxy_id)})});if(result.reused)$('#export-status').innerHTML='<b>正在复用内容完全相同的有效导出…</b><span>相同数据快照不会重复打包。</span>';state.exportId=result.export_id;await waitForExport(result.export_id)}catch(err){$('#export-status').textContent='导出未完成';$('#export-error').textContent=err.message}};
 $('#export-download').onclick=()=>{if(state.currentExport)location.href=`/api/exports/${encodeURIComponent(state.currentExport.export_id)}/download`};
 $('#export-script').onclick=async()=>{if(!state.currentExport)return;const button=$('#export-script');button.disabled=true;try{const response=await fetch(`/api/exports/${encodeURIComponent(state.currentExport.export_id)}/script`,{method:'POST'});if(!response.ok){const data=await response.json().catch(()=>({detail:'脚本生成失败'}));throw new Error(data.detail||'脚本生成失败')}const blob=await response.blob();const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=`download_${state.currentExport.export_id}.py`;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('下载脚本已生成；Token 24 小时内有效')}catch(err){toast(err.message)}finally{button.disabled=false}};
 $('#stop-selected').onclick=async()=>{const targets=selectedTargets().filter(target=>isActiveFitStatus(target.latest_task_status)&&target.latest_fit_task_id);if(!targets.length)return;if(!confirm(`确定停止选中的 ${targets.length} 个正在运行或等待中的目标？未完成节点将被回收。`))return;const button=$('#stop-selected');button.disabled=true;try{const result=await api('/api/fit-targets/stop',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({targets:targets.map(target=>({fit_task_id:target.latest_fit_task_id,galaxy_id:target.galaxy_id}))})});targets.forEach(target=>state.selected.delete(targetKey(target)));toast(result.errors?.length?`已停止 ${result.stopped.length} 个，${result.errors.length} 个未停止`:`已停止 ${result.stopped.length} 个目标`);await loadTargets()}catch(err){toast(err.message)}finally{updateSelection()}};
@@ -408,14 +437,18 @@ loadTasks=async function(){
   });
 }
 
-async function refreshVisibleStatus(){if(document.hidden||state.statusPolling)return;const active=$('.view.active')?.id;state.statusPolling=true;try{if(active==='view-data'){const requestedScope=state.dataScope;const requestedProject=state.project;const params=new URLSearchParams({scope:requestedScope});if(requestedProject)params.set('project_id',requestedProject);const targets=await api(`/api/targets?${params}`);if(state.dataScope===requestedScope&&state.project===requestedProject&&!document.activeElement?.matches('[data-row-instruction]')){state.targets=targets;renderTargets()}}else if(active==='view-tasks'){await loadTasks()}}catch(err){console.warn('状态自动刷新失败',err)}finally{state.statusPolling=false}}
+async function refreshVisibleStatus(){if(!state.me||document.hidden||state.statusPolling)return;const active=$('.view.active')?.id;state.statusPolling=true;try{if(active==='view-data'){const requestedScope=state.dataScope;const requestedProject=state.project;const params=new URLSearchParams({scope:requestedScope});if(requestedProject)params.set('project_id',requestedProject);const targets=await api(`/api/targets?${params}`);if(state.dataScope===requestedScope&&state.project===requestedProject&&!document.activeElement?.matches('[data-row-instruction]')){if(JSON.stringify(state.targets)!==JSON.stringify(targets)){state.targets=targets;renderTargets()}}}else if(active==='view-tasks'){await loadTasks()}}catch(err){console.warn('状态自动刷新失败',err)}finally{state.statusPolling=false}}
 function connectGlobalStatusStream(){
+  if(document.hidden||!state.me)return;
   if(state.globalStatusSource&&state.globalStatusSource.readyState!==EventSource.CLOSED)return;if(state.globalStatusReconnectTimer){clearTimeout(state.globalStatusReconnectTimer);state.globalStatusReconnectTimer=null}
   const source=new EventSource('/api/live/fit-status/stream');state.globalStatusSource=source;
-  source.addEventListener('status',event=>{if(state.globalStatusSource!==source)return;const payload=JSON.parse(event.data);if(state.globalStatusRevision&&state.globalStatusRevision!==payload.revision)refreshVisibleStatus();state.globalStatusRevision=payload.revision});
-  source.onerror=()=>{if(state.globalStatusSource!==source)return;source.close();state.globalStatusSource=null;state.globalStatusReconnectTimer=setTimeout(connectGlobalStatusStream,2500)};
+  source.addEventListener('status',event=>{if(state.globalStatusSource!==source)return;const payload=JSON.parse(event.data);if(state.globalStatusRevision&&state.globalStatusRevision!==payload.revision)refreshVisibleStatus();state.globalReconnectDelay=2500;state.globalStatusRevision=payload.revision});
+  source.onerror=()=>{if(state.globalStatusSource!==source)return;source.close();state.globalStatusSource=null;state.globalStatusReconnectTimer=setTimeout(connectGlobalStatusStream,state.globalReconnectDelay||2500);state.globalReconnectDelay=Math.min(60000,(state.globalReconnectDelay||2500)*2)};
 }
-setInterval(refreshVisibleStatus,30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){connectGlobalStatusStream();refreshVisibleStatus()}});window.addEventListener('focus',()=>{connectGlobalStatusStream();refreshVisibleStatus()});
+setInterval(refreshVisibleStatus,30000);document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){state.globalStatusSource?.close();state.globalStatusSource=null;return}
+  connectGlobalStatusStream();refreshVisibleStatus()
+});window.addEventListener('focus',()=>{connectGlobalStatusStream();refreshVisibleStatus()});
 function fitterLabel(dataType){return dataType==='multi_band'?'GalfitS':'GALFIT'}
 function activityKey(){return `${state.reviewTask||''}::${state.reviewTarget||''}`}
 function renderTargetActivity(serviceError=''){
@@ -434,7 +467,7 @@ async function loadTargetActivity(force=false){
 
 function closeActivityStream(){if(state.activitySource){state.activitySource.close();state.activitySource=null}if(state.activityReconnectTimer){clearTimeout(state.activityReconnectTimer);state.activityReconnectTimer=null}state.activityStreamKey=null;state.activityConnected=false}
 function closeTaskStatusStream(){if(state.taskStatusSource){state.taskStatusSource.close();state.taskStatusSource=null}state.taskStatusStreamId=null;state.taskStatusRevision=null}
-function closeReviewStreams(){closeActivityStream();closeTaskStatusStream()}
+function closeReviewStreams(){selectionVersion++;closeActivityStream();closeTaskStatusStream()}
 function mergeActivityEvent(payload){
   const key=activityKey();if(!key||key!==state.activityStreamKey)return;const existing=state.activityEvents.get(key)||[];
   const sequence=Number(payload.sequence)||0;const acknowledged=state.reviewAcknowledgedActivity.get(key)||0;
@@ -529,10 +562,19 @@ async function loadReviewTasks(){
   select.onchange=()=>{closeReviewStreams();state.reviewTask=select.value;state.reviewTarget=null;state.viewNode=null;state.reviewArtifact=null;state.reviewTab='fit';state.preparedReviewTask=null;state.preparedReviewContext=null;state.conversationId=null;state.conversationReady=false;state.reviewData=null;$('#messages').innerHTML='<div class="muted">当前任务还没有对话记录</div>';loadReviewDetail()};
   await loadReviewDetail();
 }
+function reviewDetailUrl(task,galaxy){
+  const params=new URLSearchParams({compact:'true'});
+  if(galaxy)params.set('focus',galaxy);
+  return '/api/fit-tasks/'+encodeURIComponent(task)+'?'+params;
+}
+let selectionVersion=0;
 async function loadReviewDetail(options={}){
   const requestedTask=state.reviewTask;
   if(state.reviewData?.task?.fit_task_id!==requestedTask){state.conversationId=null;state.conversationReady=false;$('#messages').innerHTML='<div class="muted">当前任务还没有对话记录</div>'}
-  const data=await api(`/api/fit-tasks/${requestedTask}`);if(state.reviewTask!==requestedTask)return;state.reviewData=data;state.conversationId=data.task.conversation_id;
+  const version=++selectionVersion;
+  const data=await api(reviewDetailUrl(requestedTask,state.reviewTarget));
+  if(state.reviewTask!==requestedTask||version!==selectionVersion)return;
+  state.reviewData=data;state.conversationId=data.task.conversation_id;
   $('#activity-fitter').textContent=fitterLabel(data.task.data_type);
   $('#review-task-meta').textContent=`${data.task.target_count} 个目标 · ${data.task.data_type} · ${data.task.fit_task_id}`;
   const fitCounts={Pending:0,Running:0,Finalizing:0,Success:0,Failed:0,Cancelled:0};const reviewCounts={Unreviewed:0,Accept:0,Refine:0};
@@ -597,6 +639,19 @@ function updateRefineBaseHint(){
   hint.textContent=node?`将以${nodeExecutionLabel(node)}（${node.node_id}）的配置为参考，创建新的拟合分支。`:'请选择一个成功节点作为拟合起点。';
 }
 async function selectReviewTarget(galaxyId,reloadMessages=true){
+  const version=++selectionVersion;
+  const data=state.reviewData,task=state.reviewTask;
+  const pending=data.targets.find(item=>item.galaxy_id===galaxyId);
+  if(!pending)return;
+  if(pending.detail_pending){
+    try{
+      const response=await api(reviewDetailUrl(task,galaxyId));
+      if(version!==selectionVersion||data!==state.reviewData||task!==state.reviewTask)return;
+      const detail=response.targets.find(item=>item.galaxy_id===galaxyId);
+      if(!detail||detail.detail_pending)throw new Error('目标数据已变化，请刷新任务');
+      Object.assign(pending,detail,{detail_pending:false});
+    }catch(error){if(version===selectionVersion)toast(error.message);return}
+  }
   if(state.reviewTarget&&state.reviewTarget!==galaxyId)state.reviewArtifact=null;
   state.reviewTarget=galaxyId;const target=state.reviewData.targets.find(item=>item.galaxy_id===galaxyId);state.currentReview=target;
   $$('.review-target-item').forEach(button=>button.classList.toggle('active',button.dataset.target===galaxyId));

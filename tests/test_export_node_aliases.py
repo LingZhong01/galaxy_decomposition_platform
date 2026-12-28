@@ -210,6 +210,14 @@ def test_export_job_builds_human_readable_archive(monkeypatch, tmp_path):
     assert reused["reused"] is True
     assert reused["export_id"] == "EXPORT-TEST"
 
+    from starlette.requests import Request
+    monkeypatch.setattr(main, "EXPORT_PUBLIC_URL", "https://public.example")
+    for host in ("public.example", "untrusted.example"):
+        request = Request({"type": "http", "scheme": "https", "path": "/", "headers": [(b"host", host.encode())]})
+        result = main.export_download_script("EXPORT-TEST", owner, request).body.decode()
+        expected = main.EXPORT_PUBLIC_URL if host == "public.example" else main.PLATFORM_PUBLIC_URL
+        assert expected + "/api/download-exports/" in result
+        assert "untrusted.example" not in result
     script_response = main.export_download_script("EXPORT-TEST", owner)
     script = script_response.body.decode("utf-8")
     compile(script, "download_EXPORT-TEST.py", "exec")

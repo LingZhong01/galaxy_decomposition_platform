@@ -3,6 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import hashlib
+import io
+from functools import lru_cache
+from PIL import Image
+from starlette.middleware.gzip import GZipMiddleware
 import mimetypes
 import os
 import re
@@ -50,6 +54,7 @@ from .google_service_account import (
 APP_DIR = Path(__file__).resolve().parent
 COMMUNICATION_SERVICE_URL = os.getenv("COMMUNICATION_SERVICE_URL", "http://127.0.0.1:8010").rstrip("/")
 PLATFORM_PUBLIC_URL = os.getenv("PLATFORM_PUBLIC_URL", "http://127.0.0.1:4173").rstrip("/")
+EXPORT_PUBLIC_URL = os.getenv("EXPORT_PUBLIC_URL", "").rstrip("/")
 FIT_EXECUTION_MODE = os.getenv("FIT_EXECUTION_MODE", "mock").strip().lower()
 CHAT_SERVICE_URL = os.getenv("CHAT_SERVICE_URL", "http://127.0.0.1:8030").rstrip("/")
 SINGLE_BAND_ONLY = os.getenv("SINGLE_BAND_ONLY", "false").strip().lower() in {"1", "true", "yes", "on"}
@@ -62,7 +67,21 @@ GALAXY_STRUCTURE_FILENAME = "galaxy_structure.txt"
 MAX_GALAXY_STRUCTURE_BYTES = 64 * 1024
 MAX_TARGET_INSTRUCTION_CHARS = 8000
 
+class ListCompression(GZipMiddleware):
+    """Compress only lists and static text. Never buffer SSE, ZIP or image streams."""
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope.get("method") == "GET" and (
+            path in {"/api/projects", "/api/targets", "/api/fit-tasks"}
+            or re.fullmatch(r"/api/fit-tasks/[^/]+", path)
+            or (path.startswith("/static/") and path.endswith((".js", ".css")))
+        ):
+            return await super().__call__(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
 app = FastAPI(title="Astro Workbench 4.0 Local MVP", version="0.1.0")
+app.add_middleware(ListCompression, minimum_size=1024, compresslevel=4)
 app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=APP_DIR / "templates")
 
@@ -412,8 +431,8 @@ def artifact_id(scope_id: str, path_value: str) -> str:
     return f"ART-{digest}"
 
 
-def node_artifact_url(node: dict[str, Any], item: dict[str, Any]) -> str:
-    item_id = artifact_id(node["node_id"], str(item["path"]))
+def node_artifact_url(node: dict[str, Any], item: dict[str, Any], item_id: str | None = None) -> str:
+    item_id = item_id or artifact_id(node["node_id"], str(item["path"]))
     return (
         f"/api/projects/{quote(str(node['project_id']))}/targets/{quote(str(node['galaxy_id']))}"
         f"/nodes/{quote(str(node['node_id']))}/artifacts/{item_id}"
@@ -427,11 +446,12 @@ def public_node_payload(row: dict[str, Any]) -> dict[str, Any]:
         for item in node.get(key, []):
             if not isinstance(item, dict) or not item.get("path"):
                 continue
+            item_id = artifact_id(node["node_id"], str(item["path"]))
             public_files.append(
                 {
                     **{name: value for name, value in item.items() if name != "path"},
-                    "artifact_id": artifact_id(node["node_id"], str(item["path"])),
-                    "url": node_artifact_url(node, item),
+                    "artifact_id": item_id,
+                    "url": node_artifact_url(node, item, item_id),
                 }
             )
         node[key] = public_files
@@ -796,6 +816,9 @@ def recover_node_output_metadata(conn, node_id: str, stamp: str | None = None) -
                 summary = normalize_fit_summary({**fit_statistics, **summary})
         except (OSError, ValueError, TypeError):
             pass
+    if (output_files == parse_json(node.get("output_dir_file_list"), [])
+            and summary == parse_json(node.get("result_summary"), {})):
+        return
     conn.execute(
         """UPDATE result_nodes
            SET output_dir_file_list=?,result_summary=?,updated_at=?
@@ -1150,7 +1173,6 @@ def forgot_password(body: ForgotPasswordIn, request: Request) -> dict[str, Any]:
 @app.post("/api/logout")
 def logout(session_token: str | None = Cookie(default=None)):
     if session_token:
-        download_name = destination.name
         with connect() as conn:
             conn.execute("DELETE FROM sessions WHERE token=?", (session_token,))
     result = RedirectResponse("/login", status_code=303)
@@ -3054,7 +3076,8 @@ def fit_execution_progress(conn: sqlite3.Connection, targets: list[dict[str, Any
 
 
 @app.get("/api/fit-tasks/{fit_task_id}")
-def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_user)) -> dict[str, Any]:
+def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_user),
+                    compact: bool = False, focus: str | None = None) -> dict[str, Any]:
     with connect() as conn:
         requested_task = conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=? AND owner_id=?", (fit_task_id, user["user_id"])).fetchone()
         if not requested_task:
@@ -3072,7 +3095,12 @@ def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
             for row in conn.execute("SELECT * FROM fit_task_reviews WHERE fit_task_id=?", (root_id,)).fetchall()
         }
         targets_out = []
-        for item in sorted(latest_targets, key=lambda value: value["galaxy_id"]):
+        ordered = sorted(latest_targets, key=lambda value: value["galaxy_id"])
+        if compact and ordered and not any(t["galaxy_id"] == focus for t in ordered):
+            focus = next((t["galaxy_id"] for t in ordered
+                          if reviews.get(t["galaxy_id"], {}).get("review_result_node_id")
+                          or t.get("ai_selected_node_id")), ordered[0]["galaxy_id"])
+        for item in ordered:
             target = conn.execute(
                 "SELECT display_name,is_deleted,source_generation FROM galaxy_targets WHERE project_id=? AND galaxy_id=?",
                 (task["project_id"], item["galaxy_id"]),
@@ -3089,6 +3117,13 @@ def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
                 item[key] = review.get(key)
             item["conversation_id"] = conversation["conversation_id"]
             node_id = item.get("review_result_node_id") or item.get("ai_selected_node_id")
+            if compact and item["galaxy_id"] != focus:
+                brief = conn.execute("SELECT node_id,display_name FROM result_nodes WHERE node_id=?",
+                                     (node_id,)).fetchone() if node_id else None
+                item["node"] = dict(brief) if brief else None
+                item["detail_pending"] = True
+                targets_out.append(item)
+                continue
             node_row = conn.execute("SELECT * FROM result_nodes WHERE node_id=?", (node_id,)).fetchone() if node_id else None
             item["node"] = public_node_with_instruction(conn, dict(node_row)) if node_row else None
 
@@ -5065,6 +5100,7 @@ def _public_export(job: dict[str, Any]) -> dict[str, Any]:
     )}
 
 
+@app.post("/api/data-bundles", include_in_schema=False)
 @app.post("/api/exports")
 def create_export(
     body: ExportTargetsIn,
@@ -5192,12 +5228,16 @@ def token_download_export(export_id: str, token: str):
 
 
 @app.post("/api/exports/{export_id}/script")
-def export_download_script(export_id: str, user: dict[str, Any] = Depends(workspace_user)):
+def export_download_script(export_id: str, user: dict[str, Any] = Depends(workspace_user), request: Request = None):
     job = _export_job_for_user(export_id, user["user_id"])
     if job["status"] != "Ready":
         raise HTTPException(status_code=409, detail="导出文件尚未准备完成")
     token = _create_export_token(export_id, user["user_id"])
-    url = f"{PLATFORM_PUBLIC_URL}/api/download-exports/{quote(export_id)}?token={quote(token)}"
+    # Only configured origins may receive the download token. Keep callbacks internal.
+    base = PLATFORM_PUBLIC_URL
+    if EXPORT_PUBLIC_URL and request and str(request.base_url).rstrip("/") == EXPORT_PUBLIC_URL:
+        base = EXPORT_PUBLIC_URL
+    url = f"{base}/api/download-exports/{quote(export_id)}?token={quote(token)}"
     filename = job.get("file_name") or f"{export_id}.zip"
     script = f'''#!/usr/bin/env python3
 """Galaxy platform export downloader. Token expires after 24 hours."""
@@ -5286,13 +5326,35 @@ def artifact_response(path_value: str, download: bool) -> FileResponse:
     )
 
 
+@lru_cache(maxsize=512)
+def _list_jpeg(path: Path, mtime_ns: int, size: int) -> bytes:
+    # File metadata invalidates cached thumbnails after preview regeneration.
+    with Image.open(path) as image:
+        image.thumbnail((256, 160), Image.Resampling.LANCZOS)
+        output = io.BytesIO()
+        image.convert("RGB").save(output, "JPEG", quality=83)
+        return output.getvalue()
+
+
+def list_thumbnail(path_value: str) -> Response:
+    # The caller has already checked project access and source membership.
+    path = storage_path(path_value)
+    try:
+        stat = path.stat()
+        content = _list_jpeg(path, stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError):
+        return artifact_response(path_value, False)
+    return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
+
+
 @app.get("/api/projects/{project_id}/targets/{galaxy_id}/sources/{source_version_id}/galfits-preview")
 def multiband_source_preview(
     project_id: str,
     galaxy_id: str,
     source_version_id: str,
     user: dict[str, Any] = Depends(workspace_user),
-) -> FileResponse:
+    compact: bool = False,
+) -> Response:
     accessible_project(project_id, user["user_id"])
     with connect() as conn:
         source = conn.execute(
@@ -5307,6 +5369,8 @@ def multiband_source_preview(
     preview = render_multiband_preview(storage_path(source["storage_dir"]))
     if preview["status"] != "success":
         raise HTTPException(status_code=422, detail=preview["error"])
+    if compact:
+        return list_thumbnail(preview["path"])
     return artifact_response(preview["path"], download=False)
 
 
@@ -5320,6 +5384,7 @@ def source_artifact(
     requested_artifact_id: str,
     download: bool = False,
     user: dict[str, Any] = Depends(workspace_user),
+    compact: bool = False,
 ):
     accessible_project(project_id, user["user_id"])
     with connect() as conn:
@@ -5340,6 +5405,8 @@ def source_artifact(
         candidates.append(str(source["thumbnail_path"]))
     for path_value in dict.fromkeys(candidates):
         if artifact_id(source_version_id, path_value) == requested_artifact_id:
+            if compact and not download and path_value == source["thumbnail_path"]:
+                return list_thumbnail(path_value)
             return artifact_response(path_value, download)
     raise HTTPException(status_code=404, detail="文件不存在或不属于该源数据版本")
 

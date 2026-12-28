@@ -1,0 +1,28 @@
+import io
+from PIL import Image
+from test_delete_and_reupload import workspace, import_galaxy
+
+
+def test_focus_keeps_all_targets(workspace):
+    app, user = workspace
+    project = import_galaxy(app, user, b"data")["project_id"]
+    import_galaxy(app, user, b"another", "GALAXY_2")
+    body = app.FitTaskIn(project_id=project, task_name="Fit", target_ids=["GALAXY_1", "GALAXY_2"])
+    task = app.create_fit_task(body, app.BackgroundTasks(), user)["fit_task_id"]
+    full = app.fit_task_detail(task, user)
+    assert all("nodes" in t for t in full["targets"])
+    first, second = app.fit_task_detail(task, user, compact=True, focus="GALAXY_2")["targets"]
+    assert first["detail_pending"] and "nodes" not in first
+    assert second["galaxy_id"] == "GALAXY_2" and "nodes" in second
+
+
+def test_small_preview_is_separate_from_original(workspace):
+    app, user = workspace
+    path = app.STORAGE_ROOT / "preview.png"
+    Image.new("RGB", (1200, 600), "red").save(path)
+    original = path.read_bytes()
+    response = app.list_thumbnail(str(path))
+    assert Image.open(io.BytesIO(response.body)).size == (256, 128)
+    assert path.read_bytes() == original
+    assert app.list_thumbnail(str(path)).body == response.body
+    assert app._list_jpeg.cache_info().hits == 1

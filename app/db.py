@@ -221,6 +221,8 @@ CREATE TABLE IF NOT EXISTS fit_task_targets (
     FOREIGN KEY(fit_task_id) REFERENCES fit_tasks(fit_task_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_target_tasks_by_galaxy ON fit_task_targets(galaxy_id, fit_task_id);
+
 CREATE TABLE IF NOT EXISTS result_nodes (
     node_id TEXT PRIMARY KEY,
     parent_node_id TEXT,
