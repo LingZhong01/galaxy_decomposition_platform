@@ -22,6 +22,8 @@ def test_small_preview_is_separate_from_original(workspace):
     Image.new("RGB", (1200, 600), "red").save(path)
     original = path.read_bytes()
     response = app.list_thumbnail(str(path))
+    assert response.headers["vary"] == "Cookie"
+    assert "private, max-age=300" in response.headers["cache-control"]
     assert Image.open(io.BytesIO(response.body)).size == (256, 128)
     assert path.read_bytes() == original
     assert app.list_thumbnail(str(path)).body == response.body
@@ -39,3 +41,17 @@ def test_review_preview_preserves_original_and_reuses_encoded_bytes(workspace):
     assert app.review_preview(str(path)).body == response.body
     assert app._review_preview.cache_info().hits == 1
     assert path.read_bytes() == original
+
+
+def test_home_embeds_only_public_viewer_fields(workspace, monkeypatch):
+    import json
+    from starlette.requests import Request
+
+    app, user = workspace
+    user["display_name"] = "</script><script>alert(1)</script>"
+    monkeypatch.setattr(app, "current_user", lambda token: user)
+    page = app.home(Request({"type": "http", "method": "GET", "path": "/", "headers": []}), "test")
+    assert "no-store" in page.headers["cache-control"]
+    viewer = page.body.decode().split('id="viewer" type="application/json">')[1].split("</script>")[0]
+    assert json.loads(viewer) == app.me(user)
+    assert "password_hash" not in viewer

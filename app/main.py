@@ -867,7 +867,8 @@ def home(request: Request, session_token: str | None = Cookie(default=None)) -> 
     return templates.TemplateResponse(
         request=request,
         name="app.html",
-        context={"single_band_only": SINGLE_BAND_ONLY},
+        context={"single_band_only": SINGLE_BAND_ONLY, "viewer": me(user)},
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
@@ -5344,7 +5345,7 @@ def list_thumbnail(path_value: str) -> Response:
         content = _list_jpeg(path, stat.st_mtime_ns, stat.st_size)
     except (OSError, ValueError):
         return artifact_response(path_value, False)
-    return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
+    return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300", "Vary": "Cookie"})
 
 
 @app.get("/api/projects/{project_id}/targets/{galaxy_id}/sources/{source_version_id}/galfits-preview")
