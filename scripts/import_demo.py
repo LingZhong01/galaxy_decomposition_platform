@@ -43,7 +43,11 @@ def main() -> None:
     stamp = now()
     with connect() as conn:
         conn.execute(
-            """INSERT OR IGNORE INTO fit_tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT OR IGNORE INTO fit_tasks(
+                fit_task_id,project_id,owner_id,task_name,task_type,entry_source,source_fit_task_id,
+                note,common_instruction,fitting_mode,data_type,fit_max_round,task_status,target_count,
+                created_at,submitted_at,updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (task_id, project_id, owner_id, "KILOGAS 单波段示例任务", "batch", "import", None,
              "由旧版原型的实际拟合结果导入", "自动完成单波段形态分解", "Image Fitting", "single_band",
              8, "Completed", LIMIT, stamp, stamp, stamp),
@@ -71,7 +75,11 @@ def main() -> None:
             task_target_id = f"TASKTARGET-DEMO-{galaxy_id}"
             selected_node = target["review_result_node_id"]
             conn.execute(
-                """INSERT OR IGNORE INTO fit_task_targets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                """INSERT OR IGNORE INTO fit_task_targets(
+    fit_task_target_id,fit_task_id,galaxy_id,base_node_id,source_version_id,
+    target_instruction,effective_instruction,instruction_mode,fitting_status,ai_selected_node_id,
+    communication_task_id,error_message,created_at,updated_at
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (task_target_id, task_id, galaxy_id, None, source_id, None, "自动完成单波段形态分解", "append", "Success", selected_node, None, None, stamp, stamp),
             )
             for node in target["result_nodes"]:

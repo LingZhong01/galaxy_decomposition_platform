@@ -189,3 +189,11 @@
 .fit-picture .fit-caption,.fit-picture a,.fit-download{color:#d6e7ff;font-size:13px;background:none;border:none;padding:4px}
 .fit-download{position:absolute;left:10px;top:10px;background:#1c2732;border-radius:4px}
 @container (max-width:560px){.fit-pictures.grid-pictures{grid-template-columns:1fr}}
+
+#refit-mode-targets{max-height:52vh;overflow:auto}
+#refit-mode-targets article{padding:12px 0;border-bottom:1px solid var(--line)}
+#refit-mode-targets select{width:100%;padding:8px}
+#refit-mode-targets textarea{min-height:72px}
+#refit-workflow-form footer{display:flex;justify-content:flex-end;gap:12px}
+#per-target-instructions article p{white-space:pre-wrap;overflow-wrap:anywhere}
+.row-instruction small{color:var(--blue)}

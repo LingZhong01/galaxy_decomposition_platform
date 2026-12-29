@@ -133,6 +133,7 @@ def test_restart_only_stopped_targets_from_original_source(workspace):
     original = import_galaxy(app, owner, b"second", "GALAXY_2")
     root = app.create_fit_task(app.FitTaskIn(
         project_id=project, task_name="Fit", target_ids=["GALAXY_1", "GALAXY_2"],
+        target_components=dict.fromkeys(["GALAXY_1","GALAXY_2"], "disk(sersic)"),
         fit_max_round=2, common_instruction="Fit the disk", target_instructions={"GALAXY_2": "Check residuals"},
     ), BackgroundTasks(), owner)["fit_task_id"]
     with app.connect() as conn:
@@ -165,6 +166,7 @@ def test_restart_only_stopped_targets_from_original_source(workspace):
         ).fetchone()
         node = conn.execute("SELECT * FROM result_nodes WHERE fit_task_id=?", (task["fit_task_id"],)).fetchone()
         assert (task["entry_source"], task["fit_max_round"]) == ("restart_stopped", 2)
+        assert (task["workflow_mode"], task["expert_components"]) == ("expert", "disk(sersic)")
         assert target["galaxy_id"] == "GALAXY_2"
         assert target["source_version_id"] == original["targets"][0]["source_version_id"]
         assert target["effective_instruction"] == "Fit the disk\nCheck residuals"
@@ -270,3 +272,91 @@ def test_review_progress_counts_only_the_current_refit_execution(workspace):
     assert len(target["nodes"]) == 2
     assert target["execution_current_round"] == 2
     assert target["execution_completed_rounds"] == 1
+
+
+def test_workflow_mode_validation_and_identity(workspace):
+    app, owner = workspace
+    project = import_galaxy(app, owner, b"data")["project_id"]
+    args = dict(project_id=project, target_ids=["GALAXY_1"])
+    def create(**settings):
+        return app.create_fit_task(app.FitTaskIn(**args, **settings), BackgroundTasks(), owner)["fit_task_id"]
+    def edit(**fields):
+        return app.update_target_initial_instruction(project, "GALAXY_1", app.TargetInstructionIn(**fields), owner)
+    edit(instruction="检查中心残差")
+    ordinary = create()
+    assert edit(expert_components="disk(sersic)")["initial_fit_instruction"] == "检查中心残差"
+    disk = create()
+    edit(expert_components="bulge(sersic)")
+    bulge = create()
+    assert len({ordinary, disk, bulge}) == 3
+    assert app.fit_task_detail(ordinary, owner)["task"]["workflow_mode"] == "standard"
+    assert app.fit_task_detail(disk, owner)["task"]["expert_components"] == "disk(sersic)"
+    event = app._activity_from_event({"type":"workflow.starting","payload":{"workflow_file":"workflow_galfit_s1.md"}})
+    assert "workflow_galfit_s1.md" in event["detail"]
+
+
+def test_expert_defaults_follow_each_uploaded_galaxy(workspace):
+    app, owner = workspace
+    initial = {"G1": "disk(sersic)", "G2": "bulge(sersic,psf), disk(sersic)"}
+    with SpooledTemporaryFile() as upload:
+        with zipfile.ZipFile(upload, "w") as archive:
+            for galaxy, components in initial.items():
+                archive.writestr(f"{galaxy}/raw/image.fits", b"test")
+                archive.writestr(f"{galaxy}/galaxy_structure.txt", components)
+        upload.seek(0)
+        project = asyncio.run(app.import_project_archive(
+            "Structures", "single_band", UploadFile(file=upload, filename="data.zip"), owner,
+        ))["project_id"]
+
+    def snapshot(ids, **settings):
+        task_id = app.create_fit_task(app.FitTaskIn(
+            project_id=project, target_ids=ids, **settings,
+        ), BackgroundTasks(), owner)["fit_task_id"]
+        detail = app.fit_task_detail(task_id, owner)
+        return {row["galaxy_id"]: row["expert_components"] for row in detail["targets"]}
+
+    assert snapshot(["G1"]) == {"G1": initial["G1"]}
+    assert snapshot(list(initial)) == initial
+    assert snapshot(list(initial), target_components={"G2": "bar(sersic)"}) == {
+        "G1": initial["G1"], "G2": "bar(sersic)"}
+    assert {t["galaxy_id"]: t["expert_components"] for t in app.targets(project, owner)} == initial
+    app.update_target_initial_instruction(project, "G2", app.TargetInstructionIn(expert_components="", instruction="检查残差"), owner)
+    mixed = app.create_fit_task(app.FitTaskIn(project_id=project, target_ids=list(initial)), BackgroundTasks(), owner)
+    detail = app.fit_task_detail(mixed["fit_task_id"], owner)
+    assert detail["task"]["workflow_mode"] == "mixed"
+    assert {t["galaxy_id"]: (t["expert_components"], t["effective_instruction"]) for t in detail["targets"]} == {
+        "G1": (initial["G1"], ""), "G2": ("", "检查残差")}
+
+
+@pytest.mark.parametrize("before,after", [("disk(sersic)", ""), ("", "bar(sersic)")])
+def test_refine_components_are_independent(workspace, before, after):
+    app, owner = workspace
+    project = import_galaxy(app, owner, b"image")["project_id"]
+    app.update_target_initial_instruction(project, "GALAXY_1", app.TargetInstructionIn(expert_components=before), owner)
+    root = create_task(app, owner, project)
+    with app.connect() as conn:
+        tid = conn.execute("SELECT fit_task_target_id FROM fit_task_targets WHERE fit_task_id=?", (root,)).fetchone()[0]
+    app.complete_mock_target(tid)
+    app.decide_review(root, "GALAXY_1", app.ReviewDecisionIn(decision="Refine"), owner)
+    result = app.refit_review_targets(root, app.RefitReviewIn(target_components={"GALAXY_1":after}), BackgroundTasks(), owner)
+    with app.connect() as conn:
+        row = conn.execute("SELECT expert_components FROM fit_task_targets WHERE fit_task_id=?", (result["fit_task_id"],)).fetchone()
+    assert row[0] == after
+    assert app.targets(project, owner)[0]["expert_components"] == before
+
+
+def test_legacy_structure_stays_standard_on_upgrade(workspace):
+    app, owner = workspace
+    project = import_galaxy(app, owner, b"image")["project_id"]
+    with app.connect() as conn:
+        folder = conn.execute("SELECT storage_dir FROM source_versions").fetchone()[0]
+        (Path(folder) / "galaxy_structure.txt").write_text("bulge+disk", encoding="utf-8")
+        conn.execute("UPDATE galaxy_targets SET initial_fit_instruction='bulge+disk'")
+        conn.execute("ALTER TABLE galaxy_targets DROP COLUMN expert_components")
+    app.init_database()
+    target = app.targets(project, owner)[0]
+    assert target["expert_components"] == ""
+    assert target["initial_fit_instruction"] == "bulge+disk"
+    task = app.fit_task_detail(create_task(app, owner, project), owner)
+    assert task["task"]["workflow_mode"] == "standard"
+    assert task["targets"][0]["effective_instruction"] == "bulge+disk"

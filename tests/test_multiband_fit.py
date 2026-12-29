@@ -48,7 +48,7 @@ Ib4) [PSF/psf_r.fits, 0]
         with SpooledTemporaryFile() as buffer:
             with zipfile.ZipFile(buffer, "w") as archive:
                 archive.writestr("G1/phase1.lyric", lyric)
-                archive.writestr("G1/galaxy_structure.txt", "检查 r 波段残差。")
+                archive.writestr("G1/galaxy_structure.txt", "bulge(sersic,psf), disk(sersic)")
                 archive.writestr("G1/phase1.prior", "preserve this file")
                 archive.writestr(f"{fits_dir}/image_g.fits", fits_bytes(science, extension=True))
                 archive.writestr(f"{fits_dir}/mask_g.fits", fits_bytes(mask, extension=True))
@@ -63,7 +63,7 @@ Ib4) [PSF/psf_r.fits, 0]
 
     expect_http_error(422, lambda: upload(False))
     response = upload(True)
-    assert response["instruction_count"] == 1
+    assert response["component_count"] == 1
     target_data = app.targets(response["project_id"], owner)[0]
     assert target_data["thumbnail_url"].endswith("/galfits-preview")
     assert target_data["thumbnail_status"] == "success"
@@ -85,6 +85,7 @@ Ib4) [PSF/psf_r.fits, 0]
         ), BackgroundTasks(), owner))
     task = app.create_fit_task(app.FitTaskIn(
         project_id=response["project_id"], task_name="Multiband", target_ids=["G1"], **rounds,
+        target_instructions={"G1": "检查 r 波段残差。"},
     ), BackgroundTasks(), owner)
 
     with app.connect() as conn:
@@ -98,3 +99,10 @@ Ib4) [PSF/psf_r.fits, 0]
         assert {record["name"] for record in app.parse_json(node["input_dir_file_list"], [])} == {
             "phase1.lyric", "phase1.prior", "galaxy_structure.txt",
         }
+
+    sent = {}
+    monkeypatch.setattr(app, "post_json", lambda url, data: sent.update(data) or {"task_id": "remote-test"})
+    app.execute_remote_target(dict(task_row), dict(target), dict(node))
+    assert sent["workflow_mode"] == "expert"
+    assert sent["expert_components"] == "bulge(sersic,psf), disk(sersic)"
+    assert sent["fitting_mode"] == task_row["fitting_mode"]

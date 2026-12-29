@@ -9,6 +9,21 @@
 
 单条和批量拟合使用相同的默认值。可手动设置 1–30 轮，也可选择“AI 自行决定”（API 传 `fit_max_round=0`）。上限包含验证轮次，Agent 可以提前结束。任务显示“已完成”只说明流程结束，仍需查看残差、物理校验和审核结论。
 
+## 拟合模式
+
+上传的 `galaxy_structure.txt` 默认填入数据列表的“限定成分”（`expert_components`），例如 `bulge(sersic,psf), disk(sersic), bar(sersic)`。括号内是允许的候选模型。清空后使用普通模式。其他特定拟合要求单独保存，不影响模式选择。单个和批量新建任务均按星系自动选择工作流，同一批次可以同时包含普通和专家目标。
+
+升级时，历史星系的“限定成分”默认留空。原有说明（包括过去从 `galaxy_structure.txt` 导入的成分组合）完整保留在“其他特定拟合要求”中，继续使用普通模式。需要切换到专家模式时，可手动填写限定成分。
+
+| 数据类型 | 普通模式 | 专家模式 |
+| --- | --- | --- |
+| 单波段 | `workflow_galfit.md` | `workflow_galfit_s1.md` |
+| 多波段 | `workflow_galfits.md` | `workflow_galfits_s1.md` |
+
+多波段拟合阶段和轮次单独设置。重新开始和失败重试沿用执行时保存的成分。审核 Refine 时逐个星系选择普通或专家模式，默认沿用上次执行的设置，可修改本轮限定成分，不回写数据列表，手动直接拟合不调用 Agent。历史任务默认使用普通模式。在运行记录的准备阶段可以核对工作流文件名。
+
+升级时先更新 communication_service 和 MCP 工作流目录，再更新平台。平台启动时会自动给已有任务表补充模式和成分字段。
+
 ## 上传与拟合
 
 在“数据管理”中选择项目和数据类型，上传 ZIP。一个压缩包可以包含多个同层级的星系目录。以下两个示例分别打包。
@@ -18,7 +33,7 @@
 ```text
 GALAXY_1/
 ├── initial.feedme
-├── galaxy_structure.txt       # 可选，目标初始拟合要求
+├── galaxy_structure.txt       # 可选，限定成分组合
 └── raw/
     ├── image.fits
     ├── sigma.fits
@@ -32,7 +47,7 @@ GALAXY_1/
 KILOGAS_135/
 ├── initial.lyric
 ├── initial.prior              # 可选，先验配置
-├── galaxy_structure.txt       # 可选，例如“优先检查 r 波段中心残差”
+├── galaxy_structure.txt       # 可选，例如 bulge(sersic), disk(sersic)
 └── raw/
     ├── image_g.fits
     ├── psf_g.fits

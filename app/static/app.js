@@ -228,12 +228,19 @@ async function loadTargets(background=false){
   try{
     const rows=await api(`/api/targets?scope=${scope}`);
     if(scope!==state.dataScope||request!==targetRequest)return;
-    if(background&&document.activeElement?.matches('[data-row-instruction]'))return;
+    if(background&&document.activeElement?.matches('[data-row-instruction],[data-row-components]'))return;
     state.scopeTargets=rows;
     showProjectTargets(background);
   }finally{
     if(request===targetRequest)state.loadingTargets=false;
   }
+}
+function fitFields(target,key,owned,instruction){
+  const components=target.expert_components||'';
+  if(!owned)return `<td>${esc(components)||'—'}</td><td>${esc(instruction)||'—'}</td>`;
+  return `<td><div class="row-instruction"><small>${components?'专家模式':'普通模式'}</small>
+    <textarea maxlength="8000" aria-label="限定成分" data-row-components="${esc(key)}" placeholder="留空为普通模式，例如可填 bulge(sersic), disk(sersic)">${esc(components)}</textarea></div></td>
+    <td><div class="row-instruction"><textarea maxlength="8000" aria-label="其他特定拟合要求" data-row-instruction="${esc(key)}" placeholder="例如优先检查 r 波段中心残差">${esc(instruction)}</textarea></div></td>`;
 }
 function renderTargets(){
   const q=$('#target-search').value.trim().toLowerCase();
@@ -242,12 +249,34 @@ function renderTargets(){
   $('#target-empty').classList.toggle('hidden',targets.length>0);
   $('#target-empty b').textContent=state.dataScope==='owned'?'还没有星系数据':'还没有共享项目数据';
   $('#target-empty span').textContent=state.dataScope==='owned'?'上传 image、sigma、PSF、mask 和可选的 feedme 文件后即可创建批量拟合。':'项目所有者添加你为成员后，共享数据会显示在这里。';
-  $('#target-rows').innerHTML=targets.map((t,index)=>{const owned=state.dataScope==='owned'&&t.access_role==='owner';const key=targetKey(t);const instruction=state.targetInstructions.get(key)||'';const updated=t.latest_task_updated_at||t.updated_at||'';const latestStatus=t.latest_task_status==='Success'?'Completed':(t.latest_task_status||'未拟合');const active=owned&&isActiveFitStatus(t.latest_task_status)&&t.latest_fit_task_id;const instructionCell=owned?`<div class="row-instruction ${instruction?'has-value':''}" data-instruction-box="${esc(key)}"><button type="button" class="row-instruction-toggle" data-target-key="${esc(key)}">${instruction?'✓ 已添加初始要求':'+ 添加初始要求'}</button><textarea class="${instruction?'':'hidden'}" data-row-instruction="${esc(key)}" placeholder="首次任务中仅应用于该星系；后续 Refine 另行记录">${esc(instruction)}</textarea></div>`:'<span class="tag">只读</span>';const thumbnail=t.thumbnail_url?`<button class="source-thumb-button" type="button" data-zoom-url="${esc(t.thumbnail_url)}" data-zoom-title="${esc(t.display_name)} · 原始图像"><img loading="${index<3?'eager':'lazy'}" decoding="async" src="${esc(t.thumbnail_url)}?compact=true" alt="${esc(t.display_name)} 原始图像"></button>`:`<div class="source-thumb-empty" title="${esc(t.thumbnail_error||'尚未生成原图预览')}">暂无预览</div>`;return `<tr><td><input class="target-check" type="checkbox" value="${esc(key)}" ${state.selected.has(key)?'checked':''}></td><td><div class="target-main"><div><strong>${esc(t.display_name)}</strong><small>${esc(t.galaxy_id)}</small></div></div></td><td>${thumbnail}</td><td><b>${t.data_type==='single_band'?'单波段':'多波段'}</b></td><td><b>${esc(t.project_name)}</b>${owned?'':`<small>所有者：${esc(t.owner_username)}</small>`}</td><td><div class="history-cell"><b>${t.result_count} 个结果</b><small>完整节点关系</small><button class="link-button history-from-data" data-target="${esc(t.galaxy_id)}" data-project="${esc(t.project_id)}">查看历史 →</button></div></td><td>${t.accepted_node_id?`<b>${esc(t.accepted_node_id)}</b>`:'<span class="muted">尚未接受结果</span>'}</td><td>${instructionCell}</td><td>${statusTag(latestStatus)}</td><td>${formatTime(updated)}</td><td>${owned?`<div class="target-row-actions">${active?`<button class="danger-outline stop-one-target" data-task="${esc(t.latest_fit_task_id)}" data-target="${esc(t.galaxy_id)}">停止</button>`:''}<button type="button" class="link-button fit-one-target" data-target-key="${esc(key)}">拟合</button><button class="link-button delete-target" data-project="${esc(t.project_id)}" data-target="${esc(t.galaxy_id)}" data-name="${esc(t.display_name)}">删除</button></div>`:'—'}</td></tr>`}).join('');
+  $('#target-rows').innerHTML=targets.map((t,index)=>{const owned=state.dataScope==='owned'&&t.access_role==='owner';const key=targetKey(t);const instruction=state.targetInstructions.get(key)||'';const updated=t.latest_task_updated_at||t.updated_at||'';const latestStatus=t.latest_task_status==='Success'?'Completed':(t.latest_task_status||'未拟合');const active=owned&&isActiveFitStatus(t.latest_task_status)&&t.latest_fit_task_id;const fields=fitFields(t,key,owned,instruction);const thumbnail=t.thumbnail_url?`<button class="source-thumb-button" type="button" data-zoom-url="${esc(t.thumbnail_url)}" data-zoom-title="${esc(t.display_name)} · 原始图像"><img loading="${index<3?'eager':'lazy'}" decoding="async" src="${esc(t.thumbnail_url)}?compact=true" alt="${esc(t.display_name)} 原始图像"></button>`:`<div class="source-thumb-empty" title="${esc(t.thumbnail_error||'尚未生成原图预览')}">暂无预览</div>`;return `<tr><td><input class="target-check" type="checkbox" value="${esc(key)}" ${state.selected.has(key)?'checked':''}></td><td><div class="target-main"><div><strong>${esc(t.display_name)}</strong><small>${esc(t.galaxy_id)}</small></div></div></td><td>${thumbnail}</td><td><b>${t.data_type==='single_band'?'单波段':'多波段'}</b></td><td><b>${esc(t.project_name)}</b>${owned?'':`<small>所有者：${esc(t.owner_username)}</small>`}</td><td><div class="history-cell"><b>${t.result_count} 个结果</b><small>完整节点关系</small><button class="link-button history-from-data" data-target="${esc(t.galaxy_id)}" data-project="${esc(t.project_id)}">查看历史 →</button></div></td><td>${t.accepted_node_id?`<b>${esc(t.accepted_node_id)}</b>`:'<span class="muted">尚未接受结果</span>'}</td>${fields}<td>${statusTag(latestStatus)}</td><td>${formatTime(updated)}</td><td>${owned?`<div class="target-row-actions">${active?`<button class="danger-outline stop-one-target" data-task="${esc(t.latest_fit_task_id)}" data-target="${esc(t.galaxy_id)}">停止</button>`:''}<button type="button" class="link-button fit-one-target" data-target-key="${esc(key)}">拟合</button><button class="link-button delete-target" data-project="${esc(t.project_id)}" data-target="${esc(t.galaxy_id)}" data-name="${esc(t.display_name)}">删除</button></div>`:'—'}</td></tr>`}).join('');
   bindZoomButtons($('#target-rows'));
   $$('.target-check').forEach(el=>el.onchange=()=>{if(el.checked){const target=state.targets.find(item=>targetKey(item)===el.value);const selectedProject=selectedTargets()[0]?.project_id;if(selectedProject&&target?.project_id!==selectedProject){el.checked=false;toast('一次操作只能选择同一项目的星系');return}state.selected.add(el.value)}else state.selected.delete(el.value);updateSelection()});
-  $$('.row-instruction-toggle').forEach(button=>button.onclick=()=>{const textarea=$(`[data-row-instruction="${button.dataset.targetKey}"]`);textarea.classList.toggle('hidden');if(!textarea.classList.contains('hidden'))textarea.focus()});
-  $$('[data-row-instruction]').forEach(textarea=>textarea.oninput=()=>{const key=textarea.dataset.rowInstruction;const value=textarea.value.trim();if(value)state.targetInstructions.set(key,value);else state.targetInstructions.delete(key);const box=$(`[data-instruction-box="${key}"]`);box.classList.toggle('has-value',!!value);box.querySelector('button').textContent=value?'✓ 已添加初始要求':'+ 添加初始要求';if(value&&!state.selected.has(key)){const target=state.targets.find(item=>targetKey(item)===key);const selectedProject=selectedTargets()[0]?.project_id;if(selectedProject&&target?.project_id!==selectedProject){toast('该星系属于另一项目，请先清除当前选择');return}state.selected.add(key);const checkbox=$(`.target-check[value="${key}"]`);if(checkbox)checkbox.checked=true;updateSelection()}});
-  $$('[data-row-instruction]').forEach(textarea=>{textarea.maxLength=8000;textarea.onchange=async()=>{const key=textarea.dataset.rowInstruction;const target=state.targets.find(item=>targetKey(item)===key);if(!target)return;const value=textarea.value.trim();const saved=target.initial_fit_instruction||'';if(value===saved)return;textarea.disabled=true;try{const result=await api(`/api/projects/${encodeURIComponent(target.project_id)}/targets/${encodeURIComponent(target.galaxy_id)}/initial-instruction`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({instruction:value})});target.initial_fit_instruction=result.initial_fit_instruction;target.updated_at=result.updated_at;toast(`${target.display_name} 的初始特定拟合要求已保存`)}catch(err){textarea.value=saved;if(saved)state.targetInstructions.set(key,saved);else state.targetInstructions.delete(key);toast(err.message)}finally{textarea.disabled=false}}});
+  $$('[data-row-components],[data-row-instruction]').forEach(input=>{
+    const expert=input.hasAttribute('data-row-components');
+    const key=input.dataset.rowComponents??input.dataset.rowInstruction;
+    const target=state.targets.find(t=>targetKey(t)===key);
+    const field=expert?'expert_components':'initial_fit_instruction';
+    let saved=target[field]||'';
+    input.oninput=()=>{
+      const value=input.value.trim();
+      target[field]=value;
+      if(expert)input.parentElement.querySelector('small').textContent=value?'专家模式':'普通模式';
+      else state.targetInstructions.set(key,value);
+    };
+    input.onchange=async()=>{
+      const value=input.value.trim();
+      if(value===saved)return;
+      input.disabled=true;
+      try{
+        const result=await api(`/api/projects/${encodeURIComponent(target.project_id)}/targets/${encodeURIComponent(target.galaxy_id)}/initial-instruction`,{
+          method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({[expert?'expert_components':'instruction']:value})});
+        saved=result[field];target.updated_at=result.updated_at;
+        toast(target.display_name+' 的'+(expert?'限定成分':'其他要求')+'已保存');
+      }catch(err){input.value=saved;input.oninput();toast(err.message)}
+      finally{input.disabled=false}
+    };
+  });
   $$('.history-from-data').forEach(el=>el.onclick=()=>openHistory(el.dataset.project,el.dataset.target,false));
   $$('.stop-one-target').forEach(button=>button.onclick=async()=>{if(!confirm(`确定停止 ${button.dataset.target} 的当前拟合？未完成节点将被回收。`))return;button.disabled=true;try{await api(`/api/fit-tasks/${button.dataset.task}/targets/${encodeURIComponent(button.dataset.target)}/stop`,{method:'POST'});toast(`${button.dataset.target} 已停止`);await loadTargets()}catch(err){toast(err.message);button.disabled=false}});updateSelection();
   $$('.delete-target').forEach(button=>button.onclick=async()=>{if(!confirm(`确定删除 ${button.dataset.name}？\n\n删除后可在同一项目上传相同 GalaxyID 和文件名。已有拟合记录及其输入会保留，可在对应任务中查看。`))return;button.disabled=true;try{await api(`/api/projects/${button.dataset.project}/targets/${encodeURIComponent(button.dataset.target)}`,{method:'DELETE'});state.selected.delete(`${button.dataset.project}::${button.dataset.target}`);state.targetInstructions.delete(`${button.dataset.project}::${button.dataset.target}`);toast(`${button.dataset.name} 已删除`);await loadProjectOptions(state.project);await loadTargets()}catch(err){toast(err.message);button.disabled=false}});updateSelection();
@@ -297,7 +326,7 @@ $('#stop-selected').onclick=async()=>{const targets=selectedTargets().filter(tar
 const uploadForm=$('#upload-form');
 function updateUploadForm(){const project=uploadForm.elements.project_name.value.trim();const dataType=uploadForm.querySelector('[name=data_type]:checked');const file=uploadForm.elements.archive.files[0];$('#upload-submit').disabled=!(project&&dataType&&file);$('#archive-caption').textContent=file?file.name:'请上传一个 ZIP 包'}
 $('#upload-open').onclick=()=>{uploadForm.reset();uploadForm.querySelector('.form-error').textContent='';updateUploadForm();$('#upload-dialog').showModal()};
-uploadForm.oninput=updateUploadForm;uploadForm.onchange=updateUploadForm;uploadForm.onreset=()=>setTimeout(updateUploadForm);uploadForm.onsubmit=async e=>{e.preventDefault();const error=uploadForm.querySelector('.form-error');error.textContent='';$('#upload-submit').disabled=true;try{const result=await api('/api/projects/import',{method:'POST',body:new FormData(uploadForm)});uploadForm.reset();$('#upload-dialog').close();toast(`已导入 ${result.target_count} 个星系记录${result.instruction_count?`，读取 ${result.instruction_count} 份特定拟合要求`:''}`);state.dataScope='owned';await loadProjectOptions(result.project_id);state.selected.clear();state.targetInstructions.clear();await loadTargets()}catch(err){error.textContent=err.message;updateUploadForm()}};
+uploadForm.oninput=updateUploadForm;uploadForm.onchange=updateUploadForm;uploadForm.onreset=()=>setTimeout(updateUploadForm);uploadForm.onsubmit=async e=>{e.preventDefault();const error=uploadForm.querySelector('.form-error');error.textContent='';$('#upload-submit').disabled=true;try{const result=await api('/api/projects/import',{method:'POST',body:new FormData(uploadForm)});uploadForm.reset();$('#upload-dialog').close();toast(`已导入 ${result.target_count} 个星系记录${result.component_count?`，读取 ${result.component_count} 份限定成分`:''}`);state.dataScope='owned';await loadProjectOptions(result.project_id);state.selected.clear();state.targetInstructions.clear();await loadTargets()}catch(err){error.textContent=err.message;updateUploadForm()}};
 const fitForm=$('#fit-form');
 const fitDialog=$('#fit-dialog');
 const fitRoundMode=fitForm.elements.round_limit_mode;
@@ -312,6 +341,13 @@ $('#target-rows').addEventListener('click',event=>{
   if(target&&state.dataScope==='owned'&&target.access_role==='owner')openFitDialog([target],true);
 });
 
+function workflowLabel(task){
+  if(task.workflow_mode==='mixed')return '普通 / 专家混合模式';
+  return task.workflow_mode==='expert' ? '专家模式 · '+(task.expert_components||'按星系指定') : '普通模式';
+}
+function initialInstruction(target){
+  return state.targetInstructions.get(targetKey(target))??target.initial_fit_instruction??'';
+}
 const syncFitRoundMode=()=>{
   const multiBand=fitDialogTargets.some(target=>target.data_type==='multi_band');
   const unlimited=fitRoundMode.value==='agent';
@@ -354,10 +390,11 @@ async function openFitDialog(targets,fromRow=false){
   fitSubmit.disabled=true;
   $('#fit-dialog-title').textContent=single?'创建拟合任务':'创建批量拟合任务';
   $('#fit-target-caption').textContent=single?`${first.project_name} · ${first.display_name}`:`${first.project_name} · ${targets.length} 个目标`;
-  const instructed=targets.filter(target=>state.targetInstructions.get(targetKey(target)));
-  $('#per-target-instructions').innerHTML=`<header><b>目标初始特定拟合要求</b><span>${instructed.length} / ${targets.length} 个目标已添加</span></header>${
-    instructed.length?`<div>${instructed.map(target=>`<article><b>${esc(target.display_name)}</b><p>${esc(state.targetInstructions.get(targetKey(target)))}</p></article>`).join('')}</div>`:
-    '<p class="muted">当前没有初始特定拟合要求。可在数据列表里添加。</p>'}`;
+  const experts=targets.filter(t=>t.expert_components).length;
+  $('#per-target-instructions').innerHTML=`<header><b>按星系自动选择模式</b><span>专家 ${experts} · 普通 ${targets.length-experts}</span></header>
+    <div>${targets.map(t=>`<article><b>${esc(t.display_name)} · ${t.expert_components?'专家模式':'普通模式'}</b>
+    ${t.expert_components?`<p>限定成分：${esc(t.expert_components)}</p>`:''}
+    ${initialInstruction(t)?`<p>其他要求：${esc(initialInstruction(t))}</p>`:''}</article>`).join('')}</div>`;
   syncFitRoundMode();
   fitDialog.showModal();
   const params=new URLSearchParams({project_id:first.project_id});
@@ -390,10 +427,11 @@ fitForm.onsubmit=async event=>{
   error.textContent='';
   const data=Object.fromEntries(new FormData(fitForm));
   const targetInstructions=Object.fromEntries(targets.map(target=>[
-    target.galaxy_id,state.targetInstructions.get(targetKey(target))||'',
+    target.galaxy_id,initialInstruction(target),
   ]));
   const payload={
     project_id:targets[0].project_id,target_ids:targets.map(target=>target.galaxy_id),
+    target_components:Object.fromEntries(targets.map(t=>[t.galaxy_id,t.expert_components||''])),
     common_instruction:data.common_instruction,note:data.note,fitting_mode:data.fitting_mode,
     fit_max_round:data.round_limit_mode==='agent'?0:Number(data.fit_max_round),
     target_instructions:targetInstructions,request_id:fitForm.dataset.requestId,
@@ -404,7 +442,6 @@ fitForm.onsubmit=async event=>{
     fitDialog.close();
     if(!fitFromRow){
       state.selected.clear();
-      state.targetInstructions.clear();
     }
     toast(result.idempotent_replay?`重复提交已拦截，继续使用任务 ${result.fit_task_id}`:`任务 ${result.task_name||result.fit_task_id} 已创建`);
     setView('tasks');
@@ -423,9 +460,9 @@ function instructionSnapshotHtml(snapshot,compact=false){
   const effective=(snapshot.effective_instruction||'').trim();const common=(snapshot.common_instruction||'').trim();const target=(snapshot.target_instruction||'').trim();
   return `<div class="instruction-audit ${compact?'compact':''}"><div><span>本次执行要求</span><p class="${effective?'':'muted'}">${esc(effective||'未填写文字要求；按配置文件执行')}</p></div><dl><div><dt>统一要求</dt><dd>${esc(common||'无')}</dd></div><div><dt>${snapshot.instruction_mode==='replace'?'Refine 要求':'目标初始要求'}</dt><dd>${esc(target||'无')}</dd></div><div><dt>拟合起点</dt><dd>${esc(snapshot.base_node_id||'源数据')}</dd></div><div><dt>轮次策略</dt><dd>${esc(roundLimitText(snapshot.fit_max_round))}</dd></div></dl></div>`
 }
-function taskAttempts(task){const attempts=task.task_ids||[{fit_task_id:task.fit_task_id,task_status:task.task_status,target_count:task.target_count}];return `<div class="task-attempt-list">${attempts.map((attempt,index)=>{const targets=attempt.targets||[];return `<details class="task-attempt"><summary><span class="attempt-kind">${index===0?'初次执行':`${attempt.entry_source==='restart_stopped'?'重新开始':'重试'} ${index}`}</span><b>${esc(attempt.fit_task_id)}</b>${statusTag(attempt.task_status)}<small>${attempt.target_count} 个目标 · ${formatTime(attempt.created_at)}</small><span class="attempt-config-toggle"><span class="show-label">查看拟合配置</span><span class="hide-label">收起拟合配置</span></span></summary><div class="task-attempt-instructions"><section><span>统一拟合要求</span><p class="${attempt.common_instruction?.trim()?'':'muted'}">${esc(attempt.common_instruction?.trim()||'无')}</p><small>轮次配置：${esc(roundLimitText(attempt.fit_max_round))}${attempt.fitting_mode?' · '+esc({'All Stages':'全部阶段','Image then SED':'Image → SED','Image Fitting':'仅 Image'}[attempt.fitting_mode]||attempt.fitting_mode):''}</small></section>${targets.map(target=>`<section><header><b>${esc(target.galaxy_id)}</b>${statusTag(target.fitting_status)}</header><span>${target.instruction_mode==='replace'?'本次 Refine 要求':'初始特定拟合要求'}</span><p class="${target.target_instruction?.trim()?'':'muted'}">${esc(target.target_instruction?.trim()||'无')}</p><small>拟合起点：${esc(target.base_node_id||'源数据')}</small></section>`).join('')}</div></details>`}).join('')}</div>`}
+function taskAttempts(task){const attempts=task.task_ids||[{fit_task_id:task.fit_task_id,task_status:task.task_status,target_count:task.target_count}];return `<div class="task-attempt-list">${attempts.map((attempt,index)=>{const targets=attempt.targets||[];return `<details class="task-attempt"><summary><span class="attempt-kind">${index===0?'初次执行':`${attempt.entry_source==='restart_stopped'?'重新开始':'重试'} ${index}`}</span><b>${esc(attempt.fit_task_id)}</b>${statusTag(attempt.task_status)}<small>${attempt.target_count} 个目标 · ${formatTime(attempt.created_at)}</small><span class="attempt-config-toggle"><span class="show-label">查看拟合配置</span><span class="hide-label">收起拟合配置</span></span></summary><div class="task-attempt-instructions"><section><span>统一拟合要求</span><p class="${attempt.common_instruction?.trim()?'':'muted'}">${esc(attempt.common_instruction?.trim()||'无')}</p><small>轮次配置：${esc(roundLimitText(attempt.fit_max_round))}${attempt.fitting_mode?' · '+esc({'All Stages':'全部阶段','Image then SED':'Image → SED','Image Fitting':'仅 Image'}[attempt.fitting_mode]||attempt.fitting_mode):''}</small></section>${targets.map(target=>`<section><header><b>${esc(target.galaxy_id)}</b>${statusTag(target.fitting_status)}</header><p>${target.expert_components?'专家模式 · '+esc(target.expert_components):'普通模式'}</p><span>${target.instruction_mode==='replace'?'本次 Refine 要求':'其他特定拟合要求'}</span><p class="${target.target_instruction?.trim()?'':'muted'}">${esc(target.target_instruction?.trim()||'无')}</p><small>拟合起点：${esc(target.base_node_id||'源数据')}</small></section>`).join('')}</div></details>`}).join('')}</div>`}
 function taskCreatedTime(task){const attempts=task.task_ids||[];const latest=attempts.reduce((value,item)=>Math.max(value,Date.parse(item.created_at)||0),0);return latest||(Date.parse(task.created_at)||0)}
-async function loadTasks(){state.tasks=await api('/api/fit-tasks');state.tasks.sort((a,b)=>taskCreatedTime(b)-taskCreatedTime(a));$('#task-empty').classList.toggle('hidden',state.tasks.length>0);$('.task-table').classList.toggle('hidden',state.tasks.length===0);$('#task-cards').innerHTML=state.tasks.map(t=>{const hasFailure=['Failed','PartialFailed'].includes(t.task_status);const active=(t.active_count||0)>0||t.task_status==='Running';const canReview=t.task_type==='batch'&&((t.success_count||0)>0||['Completed','PartialFailed','PartialCancelled'].includes(t.task_status));const attemptCount=t.attempt_count||t.task_ids?.length||1;const expanded=state.expandedTasks.has(t.fit_task_id);const displayStatus=t.display_status||t.task_status;const detail=`<tr class="task-detail-row ${expanded?'':'hidden'}" data-task-detail="${esc(t.fit_task_id)}"><td colspan="7"><div class="task-inline-detail"><section><h3>执行记录</h3>${taskAttempts(t)}</section>${hasFailure?`<section class="task-failure-details"><div class="failure-title"><b>当前失败详情</b><span>${t.failed_count||t.failure_details?.length||0} 个目标</span></div>${taskFailureDetails(t)}</section>`:''}</div></td></tr>`;const row=`<tr class="task-row"><td><span class="eyebrow">${esc(t.project_name)}</span><b>${esc(t.task_name)}</b><small>${esc(t.common_instruction||'未填写统一拟合要求')}</small></td><td><button class="link-button task-detail-toggle" data-id="${esc(t.fit_task_id)}" aria-expanded="${expanded}">${attemptCount} 个 Task ▾</button></td><td><b>${t.success_count||0} / ${t.target_count}</b><small>${displayStatus==='Finalizing'?'拟合已完成，正在生成最终报告':(t.failed_count?`${t.failed_count} 个失败`:(t.cancelled_count?`${t.cancelled_count} 个已停止`:'目标完成情况'))}</small></td><td><span>Accept <b>${t.accept_count||0}</b></span><span>Refine <b>${t.refine_count||0}</b></span></td><td>${hasFailure?`<button class="task-failure-toggle" data-id="${esc(t.fit_task_id)}" aria-expanded="${expanded}" title="查看失败原因">${statusTag(displayStatus)}</button>`:statusTag(displayStatus)}</td><td>${formatTime(t.latest_activity_at||t.updated_at)}</td><td><div class="task-row-actions">${canReview?`<button class="secondary review-task" data-id="${esc(t.fit_task_id)}">进入审核</button>`:''}${active?`<button class="danger-outline stop-fit-task" data-id="${esc(t.fit_task_id)}" data-count="${t.active_count||t.target_count}">停止任务</button>`:''}${hasFailure?`<button class="primary retry-failed-task" data-id="${esc(t.fit_task_id)}" data-count="${t.failed_count||t.failure_details?.length||0}">重试失败目标</button>`:''}</div></td></tr>`;return row+detail}).join('');const toggleDetail=id=>{const panel=$(`[data-task-detail="${id}"]`);if(!panel)return;const opening=panel.classList.contains('hidden');panel.classList.toggle('hidden',!opening);if(opening)state.expandedTasks.add(id);else state.expandedTasks.delete(id);$$(`[data-id="${id}"]`).filter(button=>button.classList.contains('task-detail-toggle')||button.classList.contains('task-failure-toggle')).forEach(button=>button.setAttribute('aria-expanded',String(opening)))};$$('.task-detail-toggle,.task-failure-toggle').forEach(button=>button.onclick=()=>toggleDetail(button.dataset.id));$$('.review-task').forEach(b=>b.onclick=()=>{state.reviewTask=b.dataset.id;setView('review')});$$('.stop-fit-task').forEach(button=>button.onclick=async()=>{if(!confirm(`确定停止该任务中 ${button.dataset.count} 个正在运行或等待中的目标？未完成节点将被回收。`))return;button.disabled=true;try{const result=await api(`/api/fit-tasks/${button.dataset.id}/stop`,{method:'POST'});toast(result.errors?.length?`已停止 ${result.stopped.length} 个，${result.errors.length} 个未停止`:`任务已停止，共 ${result.stopped.length} 个目标`);await loadTasks()}catch(err){toast(err.message);button.disabled=false}});$$('.retry-failed-task').forEach(button=>button.onclick=async()=>{const count=Number(button.dataset.count||0);if(!confirm(`将使用原配置重新拟合 ${count} 个失败目标，并在当前批次中新增一个执行 Task。是否继续？`))return;button.disabled=true;try{const result=await api(`/api/fit-tasks/${button.dataset.id}/retry-failed`,{method:'POST'});toast(`当前批次已新增执行 Task ${result.fit_task_id}`);await loadTasks()}catch(err){toast(err.message);button.disabled=false}})}
+async function loadTasks(){state.tasks=await api('/api/fit-tasks');state.tasks.sort((a,b)=>taskCreatedTime(b)-taskCreatedTime(a));$('#task-empty').classList.toggle('hidden',state.tasks.length>0);$('.task-table').classList.toggle('hidden',state.tasks.length===0);$('#task-cards').innerHTML=state.tasks.map(t=>{const hasFailure=['Failed','PartialFailed'].includes(t.task_status);const active=(t.active_count||0)>0||t.task_status==='Running';const canReview=t.task_type==='batch'&&((t.success_count||0)>0||['Completed','PartialFailed','PartialCancelled'].includes(t.task_status));const attemptCount=t.attempt_count||t.task_ids?.length||1;const expanded=state.expandedTasks.has(t.fit_task_id);const displayStatus=t.display_status||t.task_status;const detail=`<tr class="task-detail-row ${expanded?'':'hidden'}" data-task-detail="${esc(t.fit_task_id)}"><td colspan="7"><div class="task-inline-detail"><section><h3>执行记录</h3>${taskAttempts(t)}</section>${hasFailure?`<section class="task-failure-details"><div class="failure-title"><b>当前失败详情</b><span>${t.failed_count||t.failure_details?.length||0} 个目标</span></div>${taskFailureDetails(t)}</section>`:''}</div></td></tr>`;const row=`<tr class="task-row"><td><span class="eyebrow">${esc(t.project_name)}</span><b>${esc(t.task_name)}</b><small>${esc(workflowLabel(t))}</small><small>${esc(t.common_instruction||'未填写统一拟合要求')}</small></td><td><button class="link-button task-detail-toggle" data-id="${esc(t.fit_task_id)}" aria-expanded="${expanded}">${attemptCount} 个 Task ▾</button></td><td><b>${t.success_count||0} / ${t.target_count}</b><small>${displayStatus==='Finalizing'?'拟合已完成，正在生成最终报告':(t.failed_count?`${t.failed_count} 个失败`:(t.cancelled_count?`${t.cancelled_count} 个已停止`:'目标完成情况'))}</small></td><td><span>Accept <b>${t.accept_count||0}</b></span><span>Refine <b>${t.refine_count||0}</b></span></td><td>${hasFailure?`<button class="task-failure-toggle" data-id="${esc(t.fit_task_id)}" aria-expanded="${expanded}" title="查看失败原因">${statusTag(displayStatus)}</button>`:statusTag(displayStatus)}</td><td>${formatTime(t.latest_activity_at||t.updated_at)}</td><td><div class="task-row-actions">${canReview?`<button class="secondary review-task" data-id="${esc(t.fit_task_id)}">进入审核</button>`:''}${active?`<button class="danger-outline stop-fit-task" data-id="${esc(t.fit_task_id)}" data-count="${t.active_count||t.target_count}">停止任务</button>`:''}${hasFailure?`<button class="primary retry-failed-task" data-id="${esc(t.fit_task_id)}" data-count="${t.failed_count||t.failure_details?.length||0}">重试失败目标</button>`:''}</div></td></tr>`;return row+detail}).join('');const toggleDetail=id=>{const panel=$(`[data-task-detail="${id}"]`);if(!panel)return;const opening=panel.classList.contains('hidden');panel.classList.toggle('hidden',!opening);if(opening)state.expandedTasks.add(id);else state.expandedTasks.delete(id);$$(`[data-id="${id}"]`).filter(button=>button.classList.contains('task-detail-toggle')||button.classList.contains('task-failure-toggle')).forEach(button=>button.setAttribute('aria-expanded',String(opening)))};$$('.task-detail-toggle,.task-failure-toggle').forEach(button=>button.onclick=()=>toggleDetail(button.dataset.id));$$('.review-task').forEach(b=>b.onclick=()=>{state.reviewTask=b.dataset.id;setView('review')});$$('.stop-fit-task').forEach(button=>button.onclick=async()=>{if(!confirm(`确定停止该任务中 ${button.dataset.count} 个正在运行或等待中的目标？未完成节点将被回收。`))return;button.disabled=true;try{const result=await api(`/api/fit-tasks/${button.dataset.id}/stop`,{method:'POST'});toast(result.errors?.length?`已停止 ${result.stopped.length} 个，${result.errors.length} 个未停止`:`任务已停止，共 ${result.stopped.length} 个目标`);await loadTasks()}catch(err){toast(err.message);button.disabled=false}});$$('.retry-failed-task').forEach(button=>button.onclick=async()=>{const count=Number(button.dataset.count||0);if(!confirm(`将使用原配置重新拟合 ${count} 个失败目标，并在当前批次中新增一个执行 Task。是否继续？`))return;button.disabled=true;try{const result=await api(`/api/fit-tasks/${button.dataset.id}/retry-failed`,{method:'POST'});toast(`当前批次已新增执行 Task ${result.fit_task_id}`);await loadTasks()}catch(err){toast(err.message);button.disabled=false}})}
 
 async function stopWholeTask(fitTaskId,count,after){if(!confirm(`确定停止该任务中 ${count} 个正在运行或等待中的目标？后续目标不会再启动，未完成节点将被回收。`))return;const result=await api(`/api/fit-tasks/${fitTaskId}/stop`,{method:'POST'});toast(result.errors?.length?`已停止 ${result.stopped.length} 个，${result.errors.length} 个未停止`:`任务已停止，共 ${result.stopped.length} 个目标`);if(after)await after()}
 let pendingFailedRetry=null;
@@ -436,7 +473,7 @@ async function retryFailedTargets(fitTaskId,count,after,sourceButton=null){
   const task=state.tasks.find(item=>item.fit_task_id===fitTaskId);
   if(!task){toast('没有找到当前拟合任务');return}
   const failures=task.failure_details||[];
-  $('#retry-task-caption').textContent=`${task.project_name} · ${task.task_name} · ${task.fit_task_id}`;
+  $('#retry-task-caption').textContent=`${task.project_name} · ${task.task_name} · ${workflowLabel(task)} · ${task.fit_task_id}`;
   $('#retry-common-instruction').textContent=task.common_instruction?.trim()||'未设置统一拟合要求';
   const unlimited=Number(task.fit_max_round)===0;
   $('#retry-round-setting').textContent=unlimited?'AI 自行决定（不设上限）':`限制总拟合轮次：${task.fit_max_round} 轮`;
@@ -456,7 +493,7 @@ $('#retry-confirm-submit').onclick=async event=>{
 };
 loadTasks=async function(){
   state.tasks=await api('/api/fit-tasks');state.tasks.sort((a,b)=>taskCreatedTime(b)-taskCreatedTime(a));$('#task-empty').classList.toggle('hidden',state.tasks.length>0);$('.task-table').classList.toggle('hidden',state.tasks.length===0);
-  $('#task-cards').innerHTML=state.tasks.map(t=>{const hasFailure=(t.failed_count||0)>0;const active=(t.active_count||0)>0;const expanded=state.expandedTasks.has(t.fit_task_id);const displayStatus=t.display_status||t.task_status;const detail=`<tr class="task-detail-row ${expanded?'':'hidden'}" data-task-detail="${esc(t.fit_task_id)}"><td colspan="7"><div class="task-inline-detail"><section><h3>执行记录</h3>${taskAttempts(t)}</section>${hasFailure?`<section class="task-failure-details"><div class="failure-title"><b>失败详情</b><span>${t.failed_count} 个目标</span></div>${taskFailureDetails(t)}</section>`:''}</div></td></tr>`;return `<tr class="task-row"><td><span class="eyebrow">${esc(t.project_name)}</span><b>${esc(t.task_name)}</b><small>${esc(t.common_instruction||'未填写统一拟合要求')}</small></td><td><button class="link-button task-detail-toggle" data-id="${esc(t.fit_task_id)}" aria-expanded="${expanded}">${t.attempt_count||1} 个执行 Task ▾</button></td><td><b>${t.success_count||0} / ${t.target_count}</b><small>${active?`${t.active_count} 个正在执行`:hasFailure?`${t.failed_count} 个失败`:'目标完成情况'}</small></td><td><span>Accept <b>${t.accept_count||0}</b></span><span>Refine <b>${t.refine_count||0}</b></span></td><td>${statusTag(displayStatus)}</td><td>${formatTime(t.latest_activity_at||t.updated_at)}</td><td><div class="task-row-actions"><button class="secondary review-task" data-id="${esc(t.fit_task_id)}">${active?'查看进度 / 审核':'查看任务'}</button>${active?`<button class="danger-outline stop-fit-task" data-id="${esc(t.fit_task_id)}" data-count="${t.active_count}">停止任务</button>`:''}${hasFailure?`<button class="primary retry-failed-task" data-id="${esc(t.fit_task_id)}" data-count="${t.failed_count}">重试失败目标</button>`:''}${t.can_restart?`<button class="secondary restart-fit-task" data-id="${esc(t.fit_task_id)}" data-count="${t.cancelled_count}">重新开始</button>`:''}${t.can_delete?`<button class="danger-outline delete-fit-task" data-id="${esc(t.fit_task_id)}">删除任务</button>`:''}</div></td></tr>${detail}`}).join('');
+  $('#task-cards').innerHTML=state.tasks.map(t=>{const hasFailure=(t.failed_count||0)>0;const active=(t.active_count||0)>0;const expanded=state.expandedTasks.has(t.fit_task_id);const displayStatus=t.display_status||t.task_status;const detail=`<tr class="task-detail-row ${expanded?'':'hidden'}" data-task-detail="${esc(t.fit_task_id)}"><td colspan="7"><div class="task-inline-detail"><section><h3>执行记录</h3>${taskAttempts(t)}</section>${hasFailure?`<section class="task-failure-details"><div class="failure-title"><b>失败详情</b><span>${t.failed_count} 个目标</span></div>${taskFailureDetails(t)}</section>`:''}</div></td></tr>`;return `<tr class="task-row"><td><span class="eyebrow">${esc(t.project_name)}</span><b>${esc(t.task_name)}</b><small>${esc(workflowLabel(t))}</small><small>${esc(t.common_instruction||'未填写统一拟合要求')}</small></td><td><button class="link-button task-detail-toggle" data-id="${esc(t.fit_task_id)}" aria-expanded="${expanded}">${t.attempt_count||1} 个执行 Task ▾</button></td><td><b>${t.success_count||0} / ${t.target_count}</b><small>${active?`${t.active_count} 个正在执行`:hasFailure?`${t.failed_count} 个失败`:'目标完成情况'}</small></td><td><span>Accept <b>${t.accept_count||0}</b></span><span>Refine <b>${t.refine_count||0}</b></span></td><td>${statusTag(displayStatus)}</td><td>${formatTime(t.latest_activity_at||t.updated_at)}</td><td><div class="task-row-actions"><button class="secondary review-task" data-id="${esc(t.fit_task_id)}">${active?'查看进度 / 审核':'查看任务'}</button>${active?`<button class="danger-outline stop-fit-task" data-id="${esc(t.fit_task_id)}" data-count="${t.active_count}">停止任务</button>`:''}${hasFailure?`<button class="primary retry-failed-task" data-id="${esc(t.fit_task_id)}" data-count="${t.failed_count}">重试失败目标</button>`:''}${t.can_restart?`<button class="secondary restart-fit-task" data-id="${esc(t.fit_task_id)}" data-count="${t.cancelled_count}">重新开始</button>`:''}${t.can_delete?`<button class="danger-outline delete-fit-task" data-id="${esc(t.fit_task_id)}">删除任务</button>`:''}</div></td></tr>${detail}`}).join('');
   const toggle=id=>{const panel=$(`[data-task-detail="${id}"]`);if(!panel)return;const open=panel.classList.contains('hidden');panel.classList.toggle('hidden',!open);open?state.expandedTasks.add(id):state.expandedTasks.delete(id)};
   $$('.task-detail-toggle').forEach(button=>button.onclick=()=>toggle(button.dataset.id));$$('.review-task').forEach(button=>button.onclick=()=>{state.reviewTask=button.dataset.id;setView('review')});$$('.stop-fit-task').forEach(button=>button.onclick=async()=>{button.disabled=true;try{await stopWholeTask(button.dataset.id,button.dataset.count,loadTasks)}catch(err){toast(err.message);button.disabled=false}});$$('.retry-failed-task').forEach(button=>button.onclick=async()=>{try{await retryFailedTargets(button.dataset.id,button.dataset.count,loadTasks,button)}catch(err){toast(err.message)}});decorateTaskRefitButtons()
   $$('.restart-fit-task').forEach(button=>button.onclick=async()=>{
@@ -621,7 +658,7 @@ async function loadReviewDetail(options={}){
   if(state.reviewTask!==requestedTask||version!==selectionVersion)return;
   state.reviewData=data;state.conversationId=data.task.conversation_id;
   $('#activity-fitter').textContent=fitterLabel(data.task.data_type);
-  $('#review-task-meta').textContent=`${data.task.target_count} 个目标 · ${data.task.data_type} · ${data.task.fit_task_id}`;
+  $('#review-task-meta').textContent=`${data.task.target_count} 个目标 · ${workflowLabel(data.task)} · ${data.task.data_type} · ${data.task.fit_task_id}`;
   const fitCounts={Pending:0,Running:0,Finalizing:0,Success:0,Failed:0,Cancelled:0};const reviewCounts={Unreviewed:0,Accept:0,Refine:0};
   data.targets.forEach(target=>{const status=target.fitting_status;fitCounts[status]=(fitCounts[status]||0)+1;if(target.node)reviewCounts[target.review_status||'Unreviewed']++});
   const reviewed=reviewCounts.Accept+reviewCounts.Refine;const active=(fitCounts.Pending||0)+(fitCounts.Running||0)+(fitCounts.Finalizing||0)+(fitCounts.CancelRequested||0);
@@ -918,15 +955,53 @@ $('#history-dialog').onkeydown=event=>{if(!['ArrowUp','ArrowDown','ArrowLeft','A
 $('#compare-open').onclick=()=>{const nodes=[...state.history.compare].map(id=>state.history.data.nodes.find(node=>node.node_id===id)).filter(Boolean);if(nodes.length!==2)return;$('#compare-title').textContent=`${state.history.data.target.display_name} · 两个拟合节点比较`;$('#compare-content').innerHTML=nodes.map(compareColumn).join('');bindZoomButtons($('#compare-content'));$('#compare-content').querySelectorAll('.compare-column').forEach((column,index)=>{mountHistoryGallery(column,nodes[index]);bindArtifactButtons(column,nodes[index],column.querySelector('.inline-file-viewer'))});$('#compare-dialog').showModal()};
 function compareColumn(node){const summary=node.result_summary||{};return `<section class="compare-column"><header><strong>${esc(node.display_label||`第 ${node.round_index} 轮`)}</strong><small class="history-node-id">节点 ${esc(node.node_id)}</small><span class="muted">父节点：${esc(node.parent_display_id||node.parent_node_id||'源数据')}</span></header><div class="node-preview">${node.preview_url?`<img src="${esc(reviewImageUrl(node.preview_url))}" alt="拟合结果"><button class="image-zoom" data-zoom-url="${esc(node.preview_url)}" data-zoom-title="${esc(node.display_label||node.node_id)} · 拟合结果">⛶ 放大</button>`:'<span>暂无结果预览图</span>'}</div><div class="metric-grid"><div><span>Reduced χ²</span><b>${formatMetric(summary.reduced_chisq??summary.chi2_nu)}</b></div><div><span>BIC_eff</span><b>${formatMetric(summary.bic_eff??summary.bic)}</b></div><div><span>模型成分</span><b>${esc((summary.model_components||[]).join(' + ')||'—')}</b></div><div><span>收敛状态</span><b>${esc(summary.convergence_status||node.fitting_status)}</b></div></div><div class="file-section"><h4>节点文件</h4><div class="file-buttons">${artifactButtons(node)}</div><div class="inline-file-viewer"></div></div></section>`}
 
-async function submitReviewRefit(fitTaskId,galaxyIds,button,refineInstructions=null,baseNodeIds=null){
-  const count=galaxyIds?.length||state.tasks.find(item=>item.fit_task_id===fitTaskId)?.refine_count||0;
-  if(!count||!confirm(`将重新拟合 ${count} 个 Refine 目标。新执行会归入当前 Fit Task，是否继续？`))return;
+function chooseRefitComponents(targets){
+  const dialog=$('#refit-workflow-dialog'), form=$('#refit-workflow-form');
+  $('#refit-mode-targets').innerHTML=targets.map(t=>`<article>
+    <label>${esc(t.galaxy_id)}<select><option value="standard">普通模式</option><option value="expert" ${t.expert_components?'selected':''}>专家模式</option></select></label>
+    <label>限定成分<textarea maxlength="8000" placeholder="例如 bulge(sersic), disk(sersic)">${esc(t.expert_components||t.saved_components||'')}</textarea></label>
+  </article>`).join('');
+  const rows=$$('#refit-mode-targets article');
+  rows.forEach(row=>{
+    const mode=row.querySelector('select'), input=row.querySelector('textarea');
+    mode.onchange=()=>{
+      input.disabled=mode.value==='standard';
+      input.parentElement.classList.toggle('hidden',input.disabled);
+      input.required=!input.disabled;
+    };
+    mode.onchange();
+  });
+  return new Promise(resolve=>{
+    let result=null;
+    $('#cancel-refit-mode').onclick=()=>dialog.close();
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const entries=[];
+      for(const [i,row] of rows.entries()){
+        const input=row.querySelector('textarea');
+        if(!input.disabled&&!input.value.trim()){toast('专家模式请填写限定成分');input.focus();return}
+        entries.push([targets[i].galaxy_id,input.disabled?'':input.value.trim()]);
+      }
+      result=Object.fromEntries(entries);
+      dialog.close();
+    };
+    dialog.addEventListener('close',()=>{form.onsubmit=null;resolve(result)},{once:true});
+    dialog.showModal();
+  });
+}
+async function submitReviewRefit(fitTaskId,galaxyIds,button,refineInstructions=null,baseNodeIds=null,markRefine=null){
   const submissionKeys=(galaxyIds||[]).map(galaxyId=>`${fitTaskId}:${galaxyId}`);
   if(submissionKeys.some(key=>state.reviewRefitSubmitting.has(key))){toast('该目标已在提交，请稍候');return}
   submissionKeys.forEach(key=>state.reviewRefitSubmitting.add(key));
   const original=button.textContent;button.disabled=true;button.textContent='正在提交…';
   try{
-    const result=await api(`/api/fit-tasks/${fitTaskId}/refit`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({galaxy_ids:galaxyIds||null,refine_instructions:refineInstructions,base_node_ids:baseNodeIds})});
+    const detail=await api(`/api/fit-tasks/${fitTaskId}?compact=true`);
+    const targets=detail.targets.filter(t=>galaxyIds?galaxyIds.includes(t.galaxy_id):t.review_status==='Refine');
+    if(!targets.length){toast('没有待重新拟合的目标');return}
+    const targetComponents=await chooseRefitComponents(targets);
+    if(!targetComponents)return;
+    if(markRefine)await markRefine();
+    const result=await api(`/api/fit-tasks/${fitTaskId}/refit`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({galaxy_ids:galaxyIds||null,refine_instructions:refineInstructions,base_node_ids:baseNodeIds,target_components:targetComponents})});
     (galaxyIds||[]).forEach(galaxyId=>{const target=state.reviewData?.targets?.find(item=>item.galaxy_id===galaxyId);if(target){target.fitting_status='Pending';target.error_message=null}});
     toast(`已进入拟合队列：${result.target_count} 个目标`);
     if(galaxyIds?.includes(state.reviewTarget))await loadReviewDetail({preserve:reviewUiSnapshot()});else if(!galaxyIds)await loadTasks();
@@ -945,8 +1020,9 @@ $('#refit-current').onclick=async()=>{
   const instruction=$('#refine-instruction').value.trim();
   if(!instruction){toast('请先填写本轮修改要求');$('#refine-instruction').focus();return}
   const baseNodeId=$('#refine-base-node')?.value||state.viewNode?.node_id||'__source__';
-  await api(`/api/fit-tasks/${state.reviewTask}/targets/${state.reviewTarget}/review`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({decision:'Refine',refine_instruction:instruction,node_id:state.viewNode?.node_id||null})});
-  await submitReviewRefit(state.reviewTask,[state.reviewTarget],$('#refit-current'),{[state.reviewTarget]:instruction},{[state.reviewTarget]:baseNodeId});
+  const taskId=state.reviewTask, galaxy=state.reviewTarget, nodeId=state.viewNode?.node_id||null;
+  const markRefine=()=>api(`/api/fit-tasks/${taskId}/targets/${encodeURIComponent(galaxy)}/review`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({decision:'Refine',refine_instruction:instruction,node_id:nodeId})});
+  await submitReviewRefit(state.reviewTask,[state.reviewTarget],$('#refit-current'),{[state.reviewTarget]:instruction},{[state.reviewTarget]:baseNodeId},markRefine);
 };
 $$('[data-decision]').forEach(button=>button.onclick=async()=>{
   if(!state.currentReview||!state.viewNode)return;

@@ -478,6 +478,9 @@ def init_database() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
         _ensure_user_columns(conn)
+        _ensure_column(conn, "fit_task_targets", "expert_components", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "fit_tasks", "workflow_mode", "TEXT NOT NULL DEFAULT 'standard'")
+        _ensure_column(conn, "fit_tasks", "expert_components", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "source_versions", "thumbnail_path", "TEXT")
         _ensure_column(conn, "source_versions", "thumbnail_status", "TEXT NOT NULL DEFAULT 'pending'")
         _ensure_column(conn, "source_versions", "thumbnail_error", "TEXT")
@@ -485,6 +488,8 @@ def init_database() -> None:
         _ensure_column(conn, "galaxy_targets", "source_generation", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(conn, "galaxy_targets", "is_deleted", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "galaxy_targets", "initial_fit_instruction", "TEXT NOT NULL DEFAULT ''")
+        # Legacy requirements were executed with standard prompts, even if they named components.
+        _ensure_column(conn, "galaxy_targets", "expert_components", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "galaxy_targets", "deleted_at", "TEXT")
         _ensure_column(conn, "galaxy_targets", "deleted_by", "TEXT")
         _ensure_column(conn, "user_model_settings", "api_format", "TEXT NOT NULL DEFAULT ''")

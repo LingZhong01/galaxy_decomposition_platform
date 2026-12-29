@@ -17,7 +17,7 @@
       }
     }
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261222-gallery">
+  <link rel="stylesheet" href="/static/styles.css?v=20261229-auto-mode">
   <link rel="stylesheet" href="/static/task-failures.css?v=20261027-2">
 </head>
 <body>
@@ -40,7 +40,7 @@
       <div class="toolbar card"><label class="project-filter"><span>Project name</span><select id="project-select"></select></label><button class="secondary hidden" id="project-members-open" type="button">成员管理</button><input id="target-search" placeholder="搜索星系 ID"><span id="data-summary" class="muted"></span></div>
       <div id="shared-data-note" class="shared-data-note hidden">共享项目为只读：你可以查看拟合历史、结果文件并下载，但不能上传数据、发起拟合或修改审核结果。</div>
       <div class="table-card card">
-        <table><thead><tr><th><input id="select-all" type="checkbox"></th><th>星系</th><th>原图</th><th>数据类型</th><th>Project name</th><th>拟合历史</th><th>当前接受结果</th><th>初始特定拟合要求</th><th>最近状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="target-rows"></tbody></table>
+        <table><thead><tr><th><input id="select-all" type="checkbox"></th><th>星系</th><th>原图</th><th>数据类型</th><th>Project name</th><th>拟合历史</th><th>当前接受结果</th><th>限定成分 <small>expert_components</small></th><th>其他特定拟合要求</th><th>最近状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="target-rows"></tbody></table>
         <div id="target-empty" class="empty hidden"><b>还没有星系数据</b><span>上传 image、sigma、PSF、mask 和可选的 feedme 文件后即可创建批量拟合。</span></div>
       </div>
     </section>
@@ -86,7 +86,7 @@
           <li>每个星系对应一个 GalaxyID 文件夹，原始 FITS 文件放在 <code>GalaxyID/raw/</code> 下。支持 <code>.fit</code> 和 <code>.fits</code>，扩展名不区分大小写。</li>
           <li>GalaxyID 必须以英文字母或数字开头，仅支持英文字母、数字、下划线（_）和连字符（-），长度为 1～64 个字符。同一项目内有效的 GalaxyID 不可重复，删除后可以同名重传。</li>
           <li>支持上传包含单个或多个 GalaxyID 文件夹的一个 ZIP 压缩包；GalaxyID 文件夹可以直接位于 ZIP 第一层，也可以统一放在一个外层目录中。</li>
-          <li>可在每个 GalaxyID 目录根部放置一个固定命名的 <code>galaxy_structure.txt</code>（路径：<code>GalaxyID/galaxy_structure.txt</code>，UTF-8 纯文本，最多 8000 个字符）。系统会把文件内容写入该星系的“初始特定拟合要求”，上传后仍可在数据列表中追加或修改。</li>
+          <li>可在每个 GalaxyID 目录根部放置一个固定命名的 <code>galaxy_structure.txt</code>（路径：<code>GalaxyID/galaxy_structure.txt</code>，UTF-8 纯文本，最多 8000 个字符）。文件内容会填入“限定成分”，例如 bulge(sersic), disk(sersic)。有成分限制时自动使用专家模式，留空使用普通模式。其他要求请在列表中单独填写。</li>
           <li>单波段可在 <code>GalaxyID/</code> 下附带 <code>.feedme</code> 作为拟合配置。</li>
           {% if not single_band_only %}
           <li>多波段须在 <code>GalaxyID/</code> 下放一份 <code>.lyric</code>，列出至少两个波段，并随包提供所引用的 FITS。每个波段需要图像和 PSF，PSF 可放在 <code>raw/PSF/</code> 下。还可在 <code>GalaxyID/</code> 下附带 <code>.prior</code>，平台会随源数据保存。</li>
@@ -127,6 +127,14 @@
 
   <dialog id="history-dialog" class="wide-dialog history-dialog"><div class="dialog-head"><div><h2 id="history-title">历史拟合关系</h2><p>点击轮次查看详情；↑/↓ 沿分支切换，←/→ 切换同轮并行节点。</p></div><div class="history-actions"><span class="history-legend"><i class="ai"></i>AI 推荐 <i class="human"></i>人工审核</span><span id="compare-caption">尚未选择比较节点</span><button id="compare-open" class="primary" disabled>比较所选节点</button><form method="dialog"><button class="dialog-close">×</button></form></div></div><div class="history-layout"><div id="history-content" class="history-content"></div><aside id="history-detail" class="history-detail"></aside></div></dialog>
   <dialog id="compare-dialog" class="wide-dialog compare-dialog"><form method="dialog" class="dialog-head"><div><h2 id="compare-title">两个拟合节点比较</h2><p>并排查看结果图、拟合指标和节点文件。</p></div><button>×</button></form><div id="compare-content" class="compare-content"></div></dialog>
+  <dialog id="refit-workflow-dialog" aria-labelledby="refit-workflow-title">
+    <form method="dialog" class="dialog-head"><h2 id="refit-workflow-title">审核后重新拟合</h2><button aria-label="取消">×</button></form>
+    <form id="refit-workflow-form" class="dialog-body">
+      <p>默认沿用每个星系上次的模式。修改仅用于本次重新拟合，不会改动数据列表。</p>
+      <div id="refit-mode-targets"></div>
+      <footer><button type="button" class="outline" id="cancel-refit-mode">取消</button><button type="submit" class="primary">确认重新拟合</button></footer>
+    </form>
+  </dialog>
   <dialog id="image-dialog" class="image-dialog" aria-labelledby="image-dialog-title">
     <form method="dialog" class="dialog-head">
       <div><h2 id="image-dialog-title">拟合结果大图</h2><p id="image-dialog-help">滚动缩放，放大后拖动查看细节。</p></div>
@@ -171,6 +179,6 @@
   </dialog>
   <dialog id="users-dialog" class="wide-dialog users-dialog"><form method="dialog" class="dialog-head"><div><h2>账号管理</h2><p>忘记密码申请会显示在这里；重置后用户首次登录必须修改临时密码。</p></div><button>×</button></form><div class="users-layout"><form id="create-user-form" class="create-user-panel"><h3>创建账号</h3><label>用户名<input name="username" minlength="3" maxlength="32" required placeholder="例如 zhangsan"></label><label>显示名称<input name="display_name" maxlength="64" required placeholder="例如 张三"></label><label>临时密码<input name="temporary_password" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></label><p class="form-error"></p><button class="primary" type="submit">创建用户</button></form><section class="user-list-panel"><h3>平台账号</h3><div class="table-card"><table class="users-table"><thead><tr><th>用户</th><th>角色</th><th>状态</th><th>密码重置</th><th>最后登录</th><th>操作</th></tr></thead><tbody id="user-rows"></tbody></table></div></section></div></dialog>
   <div id="toast"></div>
-  <script src="/static/app.js?v=20261228-data-list"></script>
+  <script src="/static/app.js?v=20261229-auto-mode"></script>
 </body>
 </html>

@@ -310,7 +310,7 @@ def multiband_zip_layout(file_members: list[zipfile.ZipInfo]) -> tuple[int, list
 
 
 def read_galaxy_structure(galaxy_dir: Path, galaxy_id: str) -> str:
-    """Read an optional per-galaxy initial fitting instruction from an upload."""
+    """Read optional per-galaxy component constraints from an upload."""
     structure_path = galaxy_dir / GALAXY_STRUCTURE_FILENAME
     if not structure_path.exists():
         return ""
@@ -1464,7 +1464,8 @@ class ProjectMemberIn(BaseModel):
 
 
 class TargetInstructionIn(BaseModel):
-    instruction: str = Field(default="", max_length=MAX_TARGET_INSTRUCTION_CHARS)
+    instruction: str | None = Field(default=None, max_length=MAX_TARGET_INSTRUCTION_CHARS)
+    expert_components: str | None = Field(default=None, max_length=MAX_TARGET_INSTRUCTION_CHARS)
 
 
 class ExportTargetsIn(BaseModel):
@@ -1582,22 +1583,25 @@ def update_target_initial_instruction(
 ) -> dict[str, Any]:
     """Persist the editable initial per-target fitting instruction."""
     owned_project(project_id, user["user_id"])
-    instruction = body.instruction.strip()
     stamp = now()
     with connect() as conn:
         updated = conn.execute(
-            """UPDATE galaxy_targets
-               SET initial_fit_instruction=?,updated_at=?
+            """UPDATE galaxy_targets SET initial_fit_instruction=COALESCE(?,initial_fit_instruction),
+               expert_components=COALESCE(?,expert_components),updated_at=?
                WHERE project_id=? AND galaxy_id=? AND is_deleted=0""",
-            (instruction, stamp, project_id, galaxy_id),
+            (body.instruction.strip() if body.instruction is not None else None,
+             body.expert_components.strip() if body.expert_components is not None else None,
+             stamp, project_id, galaxy_id),
         ).rowcount
         if not updated:
             raise HTTPException(status_code=404, detail="星系记录不存在")
+        saved = conn.execute("SELECT initial_fit_instruction,expert_components FROM galaxy_targets WHERE project_id=? AND galaxy_id=?",
+                             (project_id, galaxy_id)).fetchone()
     return {
         "status": "success",
         "project_id": project_id,
         "galaxy_id": galaxy_id,
-        "initial_fit_instruction": instruction,
+        **dict(saved),
         "updated_at": stamp,
     }
 
@@ -1658,7 +1662,7 @@ def all_targets(
 def store_source_version(
     conn: sqlite3.Connection, cleanup: ExitStack, project: dict[str, Any],
     user: dict[str, Any], galaxy_id: str, staged_dir: Path, *,
-    display_name: str, data_type: str, band: str | None, instruction: str = "",
+    display_name: str, data_type: str, band: str | None, expert_components: str = "",
     allow_new_version: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     project_id = project["project_id"]
@@ -1693,17 +1697,18 @@ def store_source_version(
     if replacement:
         conn.execute(
             """UPDATE galaxy_targets SET display_name=?,data_type=?,source_generation=?,
-               initial_fit_instruction=?,is_deleted=0,deleted_at=NULL,deleted_by=NULL,
+               initial_fit_instruction='',expert_components=?,is_deleted=0,deleted_at=NULL,deleted_by=NULL,
                accepted_node_id=NULL,accepted_from_fit_task_id=NULL,accepted_by=NULL,accepted_at=NULL,
                created_at=?,updated_at=? WHERE project_id=? AND galaxy_id=?""",
-            (display_name, data_type, generation, instruction, stamp, stamp, project_id, galaxy_id),
+            (display_name, data_type, generation, expert_components, stamp, stamp, project_id, galaxy_id),
         )
     else:
         conn.execute(
-            """INSERT INTO galaxy_targets(project_id,galaxy_id,display_name,data_type,initial_fit_instruction,created_at,updated_at)
+            """INSERT INTO galaxy_targets(project_id,galaxy_id,display_name,data_type,expert_components,created_at,updated_at)
                VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,galaxy_id) DO UPDATE SET
-               display_name=excluded.display_name,updated_at=excluded.updated_at""",
-            (project_id, galaxy_id, display_name, data_type, instruction, stamp, stamp),
+               display_name=excluded.display_name,updated_at=excluded.updated_at,
+               expert_components=COALESCE(NULLIF(excluded.expert_components,''),galaxy_targets.expert_components)""",
+            (project_id, galaxy_id, display_name, data_type, expert_components, stamp, stamp),
         )
     conn.execute(
         """INSERT INTO source_versions(
@@ -1779,7 +1784,7 @@ async def import_project_archive(
                 if data_type == "multi_band":
                     for galaxy_id in galaxy_ids:
                         validate_multiband_source(extract_root / galaxy_id, galaxy_id)
-                galaxy_instructions = {
+                galaxy_components = {
                     galaxy_id: read_galaxy_structure(extract_root / galaxy_id, galaxy_id)
                     for galaxy_id in galaxy_ids
                 }
@@ -1818,13 +1823,14 @@ async def import_project_archive(
                     conn, cleanup, project, user, galaxy_id, extract_root / galaxy_id,
                     display_name=galaxy_id, data_type=data_type,
                     band="r" if data_type == "single_band" else None,
-                    instruction=galaxy_instructions[galaxy_id],
+                    expert_components=galaxy_components[galaxy_id],
                 )
                 imported.append({
                     "galaxy_id": galaxy_id,
                     "source_version_id": source_id,
                     "file_count": len(saved),
-                    "has_initial_fit_instruction": bool(galaxy_instructions[galaxy_id]),
+                    "has_initial_fit_instruction": False,
+                    "has_expert_components": bool(galaxy_components[galaxy_id]),
                 })
             conn.execute("UPDATE projects SET updated_at=? WHERE project_id=?", (stamp, project_id))
             conn.commit()
@@ -1836,7 +1842,7 @@ async def import_project_archive(
         "project_name": project_name,
         "data_type": data_type,
         "target_count": len(imported),
-        "instruction_count": sum(1 for target in imported if target["has_initial_fit_instruction"]),
+        "component_count": sum(1 for target in imported if target["has_expert_components"]),
         "targets": imported,
     }
 
@@ -1870,6 +1876,7 @@ async def upload_target(
                 conn, cleanup, project, user, galaxy_id, staged_dir,
                 display_name=display_name.strip() or galaxy_id, data_type="single_band",
                 band=band, allow_new_version=True,
+                expert_components=read_galaxy_structure(staged_dir, galaxy_id),
             )
             conn.execute("UPDATE projects SET updated_at=? WHERE project_id=?", (now(), project_id))
         cleanup.pop_all()
@@ -2019,7 +2026,22 @@ def delete_target(
     }
 
 
+INSERT_FIT_TARGET = """INSERT INTO fit_task_targets(
+    fit_task_target_id,fit_task_id,galaxy_id,base_node_id,source_version_id,
+    target_instruction,effective_instruction,instruction_mode,fitting_status,ai_selected_node_id,
+    communication_task_id,error_message,created_at,updated_at,expert_components
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+
+
+INSERT_FIT_TASK = """INSERT INTO fit_tasks(
+    fit_task_id,project_id,owner_id,task_name,task_type,entry_source,source_fit_task_id,
+    note,common_instruction,fitting_mode,data_type,fit_max_round,task_status,target_count,
+    created_at,submitted_at,updated_at,workflow_mode,expert_components
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+
+
 class FitTaskIn(BaseModel):
+    target_components: dict[str, str] = Field(default_factory=dict)
     fitting_mode: Literal["All Stages", "Image Fitting", "Image then SED"] | None = None
     project_id: str
     task_name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -2036,6 +2058,15 @@ class FitTaskIn(BaseModel):
     request_id: str | None = Field(default=None, max_length=100)
 
 
+def summarize_components(values) -> tuple[str, str]:
+    unique = set(values)
+    if any(len(value) > MAX_TARGET_INSTRUCTION_CHARS for value in unique):
+        raise HTTPException(422, "限定成分组合不能超过 8000 个字符")
+    if not unique or unique == {""}:
+        return "standard", ""
+    return ("mixed" if "" in unique else "expert"), next(iter(unique)) if len(unique) == 1 else ""
+
+
 def fit_task_request_fingerprint(body: FitTaskIn, target_ids: list[str]) -> str:
     payload = {
         "project_id": body.project_id,
@@ -2049,6 +2080,7 @@ def fit_task_request_fingerprint(body: FitTaskIn, target_ids: list[str]) -> str:
         },
         "note": body.note.strip(),
         "fit_max_round": body.fit_max_round,
+        **({"target_components": body.target_components} if body.target_components else {}),
         **({"fitting_mode": body.fitting_mode} if body.fitting_mode else {}),
         "entry_source": body.entry_source,
         "source_fit_task_id": body.source_fit_task_id,
@@ -2232,12 +2264,12 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
         conn.execute("BEGIN IMMEDIATE")
         if not client_request_id:
             source_ids = conn.execute(
-                f"""SELECT current_source_version_id FROM galaxy_targets
+                f"""SELECT current_source_version_id,expert_components,initial_fit_instruction FROM galaxy_targets
                     WHERE project_id=? AND is_deleted=0 AND galaxy_id IN ({','.join('?' for _ in unique_targets)})
                     ORDER BY galaxy_id""",
                 (body.project_id, *unique_targets),
             )
-            source_fingerprint = hashlib.sha256(json_value([row[0] for row in source_ids]).encode()).hexdigest()
+            source_fingerprint = hashlib.sha256(json_value([tuple(row) for row in source_ids]).encode()).hexdigest()
             request_key = f"{request_key}:{source_fingerprint}"
         reserved = conn.execute(
             """INSERT OR IGNORE INTO fit_task_requests(
@@ -2296,6 +2328,13 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
         if len(data_types) != 1:
             raise HTTPException(status_code=422, detail="同一拟合任务不能混合单波段和多波段目标")
         task_data_type = data_types.pop()
+        if body.target_components.keys() - found.keys():
+            raise HTTPException(422, "限定成分中包含未选中的星系")
+        target_components = {
+            key: body.target_components.get(key, source["expert_components"]).strip()
+            for key, source in found.items()
+        }
+        workflow_mode, components = summarize_components(target_components.values())
         fitting_mode = body.fitting_mode or ("All Stages" if task_data_type == "multi_band" else "Image Fitting")
         if task_data_type != "multi_band" and fitting_mode != "Image Fitting":
             raise HTTPException(status_code=422, detail="单波段任务仅支持 Image 拟合")
@@ -2312,12 +2351,12 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
             galaxy_id = unique_targets[0] if len(unique_targets) == 1 else None
             task_name = default_fit_task_name(conn, body.project_id, galaxy_id, stamp)
         conn.execute(
-            "INSERT INTO fit_tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            INSERT_FIT_TASK,
             (
                 fit_task_id, body.project_id, user["user_id"], task_name, "batch" if len(unique_targets) > 1 else "single",
                 body.entry_source, body.source_fit_task_id, body.note, body.common_instruction, fitting_mode, task_data_type,
                 max_rounds,
-                "Submitted", len(unique_targets), stamp, stamp, stamp,
+                "Submitted", len(unique_targets), stamp, stamp, stamp, workflow_mode, components,
             ),
         )
         for galaxy_id in unique_targets:
@@ -2327,13 +2366,15 @@ def create_fit_task(body: FitTaskIn, background: BackgroundTasks, user: dict[str
             # A task created from data management is an independent attempt.
             # Continuing from a result node is reserved for explicit Refine.
             base = None
-            default_instruction = target.get("initial_fit_instruction", "") if task_data_type == "multi_band" else ""
+            default_instruction = target.get("initial_fit_instruction", "")
             extra = body.target_instructions.get(galaxy_id, default_instruction).strip()
             effective = "\n".join(part for part in (body.common_instruction.strip(), extra) if part)
             target_record_id = uid("TASKTARGET")
             conn.execute(
-                """INSERT INTO fit_task_targets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (target_record_id, fit_task_id, galaxy_id, base, target["current_source_version_id"], extra or None, effective, "append", "Pending", None, None, None, stamp, stamp),
+                INSERT_FIT_TARGET,
+                (target_record_id, fit_task_id, galaxy_id, base, target["current_source_version_id"], extra or None,
+                 effective, "append", "Pending", None, None, None, stamp, stamp,
+                 target_components.get(galaxy_id, "")),
             )
             task = row_dict(conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (fit_task_id,)).fetchone()) or {}
             task_target = row_dict(conn.execute("SELECT * FROM fit_task_targets WHERE fit_task_target_id=?", (target_record_id,)).fetchone()) or {}
@@ -2594,6 +2635,7 @@ def execute_remote_target(task: dict[str, Any], target: dict[str, Any], node: di
     fit_type = node["fit_type"]
     # Manual one-round review always starts from an image configuration.
     mode = "Image Fitting" if fit_type == "human" else task["fitting_mode"]
+    components = target.get("expert_components", "") if fit_type == "AI" else ""
     task_model_profiles = {
         purpose: profile
         for purpose in ("fit_agent", "mcp_analysis")
@@ -2610,6 +2652,8 @@ def execute_remote_target(task: dict[str, Any], target: dict[str, Any], node: di
             "output_dir": node["output_dir"], "input_dir_file_list": input_files, "output_dir_file_list": [],
         },
         "fit_type": fit_type,
+        "workflow_mode": "expert" if components else "standard",
+        "expert_components": components,
         "fit_max_round": 1 if fit_type == "human" else task["fit_max_round"],
         "data_type": task["data_type"],
         "fitting_mode": mode, "project_name": project["project_name"] if project else task["project_id"], "galaxy_id": target["galaxy_id"],
@@ -3006,6 +3050,7 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
                 for target in latest_targets
                 if target["fitting_status"] == "Failed"
             ]
+            root["workflow_mode"], root["expert_components"] = summarize_components(t["expert_components"] for t in latest_targets)
             root.update(
                 {
                     "fit_task_id": root_id,
@@ -3038,7 +3083,7 @@ def list_fit_tasks(project_id: str | None = None, user: dict[str, Any] = Depends
                             "targets": [
                                 dict(target_row)
                                 for target_row in conn.execute(
-                                    """SELECT galaxy_id,target_instruction,effective_instruction,
+                                    """SELECT galaxy_id,expert_components,target_instruction,effective_instruction,
                                               instruction_mode,base_node_id,fitting_status
                                        FROM fit_task_targets
                                        WHERE fit_task_id=? ORDER BY galaxy_id""",
@@ -3103,7 +3148,7 @@ def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
                           or t.get("ai_selected_node_id")), ordered[0]["galaxy_id"])
         for item in ordered:
             target = conn.execute(
-                "SELECT display_name,is_deleted,source_generation FROM galaxy_targets WHERE project_id=? AND galaxy_id=?",
+                "SELECT display_name,is_deleted,source_generation,expert_components FROM galaxy_targets WHERE project_id=? AND galaxy_id=?",
                 (task["project_id"], item["galaxy_id"]),
             ).fetchone()
             generation = source_generation(conn, item["source_version_id"])
@@ -3116,6 +3161,7 @@ def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
                 "refine_from_node_id", "refine_instruction",
             ):
                 item[key] = review.get(key)
+            item["saved_components"] = target["expert_components"] if target and not replaced else ""
             item["conversation_id"] = conversation["conversation_id"]
             node_id = item.get("review_result_node_id") or item.get("ai_selected_node_id")
             if compact and item["galaxy_id"] != focus:
@@ -3193,6 +3239,7 @@ def fit_task_detail(fit_task_id: str, user: dict[str, Any] = Depends(workspace_u
                 item["report_node"] = fallback_report_node
             targets_out.append(item)
         task_out = dict(task)
+        task_out["workflow_mode"], task_out["expert_components"] = summarize_components(t["expert_components"] for t in latest_targets)
         task_out["fit_task_id"] = root_id
         task_out["task_ids"] = group_ids
         task_out["conversation_id"] = conversation["conversation_id"]
@@ -3369,6 +3416,9 @@ def _activity_from_event(event: dict[str, Any]) -> dict[str, Any] | None:
         stage, label = "queued", "服务重启后已恢复排队任务"
     elif event_type in {"local_platform.staged", "workflow.starting"}:
         stage, label = "preparing", "正在准备图像与配置文件"
+        workflow = payload.get("workflow_file")
+        if isinstance(workflow, str) and re.fullmatch(r"workflow_galfits?(_s1)?[.]md", workflow):
+            detail = ("专家模式" if workflow.endswith("_s1.md") else "普通模式") + " · " + workflow
     elif event_type == "workflow.started":
         stage, label = "running", "拟合流程已启动"
     elif event_type == "fit_round_finished":
@@ -3955,7 +4005,7 @@ def restart_fit_targets(
         retry_index = len(group_ids)
         attempt_label = "重新开始" if stopped else "失败重试"
         conn.execute(
-            "INSERT INTO fit_tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            INSERT_FIT_TASK,
             (
                 new_task_id,
                 original["project_id"],
@@ -3971,9 +4021,7 @@ def restart_fit_targets(
                 original["fit_max_round"],
                 "Submitted",
                 len(restart_targets),
-                stamp,
-                stamp,
-                stamp,
+                stamp, stamp, stamp, *summarize_components(t["expert_components"] for t in restart_targets),
             ),
         )
         task = row_dict(conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (new_task_id,)).fetchone()) or {}
@@ -3986,7 +4034,7 @@ def restart_fit_targets(
             )
             target_record_id = uid("TASKTARGET")
             conn.execute(
-                """INSERT INTO fit_task_targets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                INSERT_FIT_TARGET,
                 (
                     target_record_id,
                     new_task_id,
@@ -3996,12 +4044,8 @@ def restart_fit_targets(
                     target["target_instruction"],
                     target["effective_instruction"],
                     "append" if stopped else target["instruction_mode"],
-                    "Pending",
-                    None,
-                    None,
-                    None,
-                    stamp,
-                    stamp,
+                    "Pending", None, None, None, stamp, stamp,
+                    target["expert_components"],
                 ),
             )
             task_target = row_dict(
@@ -4032,6 +4076,7 @@ class ReviewNodeIn(BaseModel):
 
 
 class RefitReviewIn(BaseModel):
+    target_components: dict[str, str] | None = None
     galaxy_ids: list[str] | None = None
     refine_instructions: dict[str, str] | None = None
     base_node_ids: dict[str, str] | None = None
@@ -4109,10 +4154,10 @@ def refit_review_targets(
         if not reviews:
             raise HTTPException(status_code=409, detail="当前任务没有可重新拟合的 Refine 目标")
         placeholders = ",".join("?" for _ in group_ids)
-        latest_sources = {item["galaxy_id"]: item["source_version_id"] for item in latest_group_targets(conn, group_ids)}
+        latest_by_id = {item["galaxy_id"]: item for item in latest_group_targets(conn, group_ids)}
         for review in reviews:
             require_current_source(
-                conn, root["project_id"], review["galaxy_id"], latest_sources.get(review["galaxy_id"]),
+                conn, root["project_id"], review["galaxy_id"], latest_by_id.get(review["galaxy_id"], {}).get("source_version_id"),
             )
             active = conn.execute(
                 f"""SELECT 1 FROM fit_task_targets
@@ -4125,15 +4170,23 @@ def refit_review_targets(
                     status_code=409,
                     detail=f"{review['galaxy_id']} 已有正在执行的重新拟合",
                 )
+        selected_ids = {review["galaxy_id"] for review in reviews}
+        if body.target_components is not None and set(body.target_components) != selected_ids:
+            raise HTTPException(422, "请为每个审核目标确认拟合模式")
+        components_by_id = {
+            key: (body.target_components[key].strip() if body.target_components is not None
+                  else latest_by_id[key]["expert_components"]) for key in selected_ids
+        }
         attempt_index = len(group_ids)
         conn.execute(
-            "INSERT INTO fit_tasks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            INSERT_FIT_TASK,
             (
                 new_task_id, root["project_id"], user["user_id"],
                 f"{root['task_name']}（审核重拟合 {attempt_index}）",
                 "batch" if len(reviews) > 1 else "single", "review_refine", root_id,
                 root["note"], "审核对话驱动的 Refine 重新拟合", root["fitting_mode"],
                 root["data_type"], 0, "Submitted", len(reviews), stamp, stamp, stamp,
+                *summarize_components(components_by_id.values()),
             ),
         )
         task = row_dict(conn.execute("SELECT * FROM fit_tasks WHERE fit_task_id=?", (new_task_id,)).fetchone()) or {}
@@ -4150,7 +4203,7 @@ def refit_review_targets(
             ).fetchone()
             if not base_node:
                 raise HTTPException(status_code=409, detail=f"{review['galaxy_id']} 的 Refine 参考节点不存在")
-            fit_type = "AI" if root["data_type"] == "multi_band" else base_node["fit_type"]
+            fit_type = "AI" if root["data_type"] == "multi_band" or body.target_components is not None else base_node["fit_type"]
             require_current_source(conn, root["project_id"], review["galaxy_id"], base_node["source_version_id"])
             requested_instruction = (
                 (body.refine_instructions or {}).get(review["galaxy_id"], "")
@@ -4164,11 +4217,12 @@ def refit_review_targets(
                 )
             target_record_id = uid("TASKTARGET")
             conn.execute(
-                """INSERT INTO fit_task_targets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                INSERT_FIT_TARGET,
                 (
                     target_record_id, new_task_id, review["galaxy_id"], base_node_id,
                     base_node["source_version_id"], instruction, instruction, "replace",
                     "Pending", None, None, None, stamp, stamp,
+                    components_by_id[review["galaxy_id"]],
                 ),
             )
             task_target = row_dict(conn.execute(
@@ -4367,7 +4421,7 @@ def build_fit_task_context(
             key: task.get(key)
             for key in (
                 "fit_task_id", "project_id", "task_name", "common_instruction", "note",
-                "fitting_mode", "data_type", "fit_max_round", "task_status", "created_at", "updated_at",
+                "workflow_mode", "expert_components", "fitting_mode", "data_type", "fit_max_round", "task_status", "created_at", "updated_at",
             )
         },
         "execution_task_ids": group_ids,
@@ -4375,7 +4429,7 @@ def build_fit_task_context(
             {
                 key: target.get(key)
                 for key in (
-                    "galaxy_id", "base_node_id", "source_version_id", "target_instruction",
+                    "galaxy_id", "base_node_id", "source_version_id", "target_instruction", "expert_components",
                     "effective_instruction", "fitting_status", "ai_selected_node_id", "error_message",
                 )
             }
@@ -4867,7 +4921,7 @@ def _export_snapshot(conn: sqlite3.Connection, project_id: str, galaxy_ids: list
     targets: list[dict[str, Any]] = []
     for galaxy_id in sorted(set(galaxy_ids)):
         target = conn.execute(
-            """SELECT galaxy_id,current_source_version_id,accepted_node_id,initial_fit_instruction,updated_at,source_generation
+            """SELECT galaxy_id,current_source_version_id,accepted_node_id,initial_fit_instruction,expert_components,updated_at,source_generation
                FROM galaxy_targets WHERE project_id=? AND galaxy_id=? AND is_deleted=0""",
             (project_id, galaxy_id),
         ).fetchone()
@@ -4893,6 +4947,7 @@ def _export_snapshot(conn: sqlite3.Connection, project_id: str, galaxy_ids: list
             "current_source_version_id": target["current_source_version_id"],
             "accepted_node_id": target["accepted_node_id"],
             "initial_fit_instruction": target["initial_fit_instruction"],
+            "expert_components": target["expert_components"],
             "target_updated_at": target["updated_at"],
             "source": dict(source) if source else None,
             "nodes": nodes,
