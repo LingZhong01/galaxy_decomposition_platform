@@ -237,10 +237,35 @@ async function loadTargets(background=false){
 }
 function fitFields(target,key,owned,instruction){
   const components=target.expert_components||'';
-  if(!owned)return `<td>${esc(components)||'—'}</td><td>${esc(instruction)||'—'}</td>`;
-  return `<td><div class="row-instruction"><small>${components?'专家模式':'普通模式'}</small>
-    <textarea maxlength="8000" aria-label="限定成分" data-row-components="${esc(key)}" placeholder="留空为普通模式，例如可填 bulge(sersic), disk(sersic)">${esc(components)}</textarea></div></td>
-    <td><div class="row-instruction"><textarea maxlength="8000" aria-label="其他特定拟合要求" data-row-instruction="${esc(key)}" placeholder="例如优先检查 r 波段中心残差">${esc(instruction)}</textarea></div></td>`;
+  if(!owned)return `<td class="readonly-fit">${esc(components)||'—'}</td><td class="readonly-fit">${esc(instruction)||'—'}</td>`;
+  return `<td><textarea maxlength="8000" aria-label="限定成分" data-row-components="${esc(key)}" placeholder="留空使用普通模式">${esc(components)}</textarea></td>
+    <td><textarea maxlength="8000" aria-label="其他拟合要求" data-row-instruction="${esc(key)}" placeholder="添加拟合要求">${esc(instruction)}</textarea></td>`;
+}
+function galaxyRow(t,index){
+  const owned=state.dataScope==='owned'&&t.access_role==='owner';
+  const key=targetKey(t);
+  const updated=formatTime(t.latest_task_updated_at||t.updated_at||'');
+  const active=owned&&isActiveFitStatus(t.latest_task_status)&&t.latest_fit_task_id;
+  const thumbnail=t.thumbnail_url
+    ? `<button class="source-thumb-button" type="button" data-zoom-url="${esc(t.thumbnail_url)}" data-zoom-title="${esc(t.display_name)} · 原始图像"><img loading="${index<3?'eager':'lazy'}" decoding="async" src="${esc(t.thumbnail_url)}?compact=true" alt="${esc(t.display_name)} 原始图像"></button>`
+    : `<div class="source-thumb-empty" title="${esc(t.thumbnail_error||'尚未生成原图预览')}">暂无预览</div>`;
+  return `<tr>
+    <td><input class="target-check" type="checkbox" aria-label="选择 ${esc(t.galaxy_id)}" value="${esc(key)}" ${state.selected.has(key)?'checked':''}></td>
+    <td><strong>${esc(t.display_name||t.galaxy_id)}</strong>
+      ${t.display_name&&t.display_name!==t.galaxy_id?`<small>${esc(t.galaxy_id)}</small>`:''}
+      <div class="galaxy-meta"><span>${t.data_type==='single_band'?'单波段':'多波段'}</span>
+        <span class="galaxy-mode ${t.expert_components?'expert':''}">${t.expert_components?'专家模式':'普通模式'}</span></div></td>
+    <td>${thumbnail}</td>
+    <td>${esc(t.project_name)}${owned?'':`<small>所有者：${esc(t.owner_username)}</small>`}</td>
+    <td class="history-cell"><button class="link-button history-from-data" data-target="${esc(t.galaxy_id)}" data-project="${esc(t.project_id)}">${t.result_count} 个结果 · 查看历史</button>
+      <small>${t.accepted_node_id?`已接受 ${esc(t.accepted_node_id)}`:'尚未接受结果'}</small></td>
+    ${fitFields(t,key,owned,initialInstruction(t))}
+    <td>${statusTag(t.latest_task_status||'未拟合')}<small class="galaxy-time">${esc(updated)}</small></td>
+    <td>${owned?`<div class="target-row-actions">
+      ${active?`<button class="danger-outline stop-one-target" data-task="${esc(t.latest_fit_task_id)}" data-target="${esc(t.galaxy_id)}">停止</button>`:''}
+      <button type="button" class="link-button fit-one-target" data-target-key="${esc(key)}">拟合</button>
+      <button class="link-button delete-target" data-project="${esc(t.project_id)}" data-target="${esc(t.galaxy_id)}" data-name="${esc(t.display_name)}">删除</button></div>`:'—'}</td>
+  </tr>`;
 }
 function renderTargets(){
   const q=$('#target-search').value.trim().toLowerCase();
@@ -249,7 +274,7 @@ function renderTargets(){
   $('#target-empty').classList.toggle('hidden',targets.length>0);
   $('#target-empty b').textContent=state.dataScope==='owned'?'还没有星系数据':'还没有共享项目数据';
   $('#target-empty span').textContent=state.dataScope==='owned'?'上传 image、sigma、PSF、mask 和可选的 feedme 文件后即可创建批量拟合。':'项目所有者添加你为成员后，共享数据会显示在这里。';
-  $('#target-rows').innerHTML=targets.map((t,index)=>{const owned=state.dataScope==='owned'&&t.access_role==='owner';const key=targetKey(t);const instruction=state.targetInstructions.get(key)||'';const updated=t.latest_task_updated_at||t.updated_at||'';const latestStatus=t.latest_task_status==='Success'?'Completed':(t.latest_task_status||'未拟合');const active=owned&&isActiveFitStatus(t.latest_task_status)&&t.latest_fit_task_id;const fields=fitFields(t,key,owned,instruction);const thumbnail=t.thumbnail_url?`<button class="source-thumb-button" type="button" data-zoom-url="${esc(t.thumbnail_url)}" data-zoom-title="${esc(t.display_name)} · 原始图像"><img loading="${index<3?'eager':'lazy'}" decoding="async" src="${esc(t.thumbnail_url)}?compact=true" alt="${esc(t.display_name)} 原始图像"></button>`:`<div class="source-thumb-empty" title="${esc(t.thumbnail_error||'尚未生成原图预览')}">暂无预览</div>`;return `<tr><td><input class="target-check" type="checkbox" value="${esc(key)}" ${state.selected.has(key)?'checked':''}></td><td><div class="target-main"><div><strong>${esc(t.display_name)}</strong><small>${esc(t.galaxy_id)}</small></div></div></td><td>${thumbnail}</td><td><b>${t.data_type==='single_band'?'单波段':'多波段'}</b></td><td><b>${esc(t.project_name)}</b>${owned?'':`<small>所有者：${esc(t.owner_username)}</small>`}</td><td><div class="history-cell"><b>${t.result_count} 个结果</b><small>完整节点关系</small><button class="link-button history-from-data" data-target="${esc(t.galaxy_id)}" data-project="${esc(t.project_id)}">查看历史 →</button></div></td><td>${t.accepted_node_id?`<b>${esc(t.accepted_node_id)}</b>`:'<span class="muted">尚未接受结果</span>'}</td>${fields}<td>${statusTag(latestStatus)}</td><td>${formatTime(updated)}</td><td>${owned?`<div class="target-row-actions">${active?`<button class="danger-outline stop-one-target" data-task="${esc(t.latest_fit_task_id)}" data-target="${esc(t.galaxy_id)}">停止</button>`:''}<button type="button" class="link-button fit-one-target" data-target-key="${esc(key)}">拟合</button><button class="link-button delete-target" data-project="${esc(t.project_id)}" data-target="${esc(t.galaxy_id)}" data-name="${esc(t.display_name)}">删除</button></div>`:'—'}</td></tr>`}).join('');
+  $('#target-rows').innerHTML=targets.map(galaxyRow).join('');
   bindZoomButtons($('#target-rows'));
   $$('.target-check').forEach(el=>el.onchange=()=>{if(el.checked){const target=state.targets.find(item=>targetKey(item)===el.value);const selectedProject=selectedTargets()[0]?.project_id;if(selectedProject&&target?.project_id!==selectedProject){el.checked=false;toast('一次操作只能选择同一项目的星系');return}state.selected.add(el.value)}else state.selected.delete(el.value);updateSelection()});
   $$('[data-row-components],[data-row-instruction]').forEach(input=>{
@@ -261,7 +286,11 @@ function renderTargets(){
     input.oninput=()=>{
       const value=input.value.trim();
       target[field]=value;
-      if(expert)input.parentElement.querySelector('small').textContent=value?'专家模式':'普通模式';
+      if(expert){
+        const badge=input.closest('tr').querySelector('.galaxy-mode');
+        badge.textContent=value?'专家模式':'普通模式';
+        badge.classList.toggle('expert',!!value);
+      }
       else state.targetInstructions.set(key,value);
     };
     input.onchange=async()=>{

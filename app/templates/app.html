@@ -17,7 +17,7 @@
       }
     }
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261229-auto-mode">
+  <link rel="stylesheet" href="/static/styles.css?v=20261229-target-layout">
   <link rel="stylesheet" href="/static/task-failures.css?v=20261027-2">
 </head>
 <body>
@@ -37,10 +37,22 @@
         <div class="head-actions"><button class="secondary" id="upload-open">上传数据</button><button class="secondary" id="export-open" disabled>下载选中目标</button><button class="danger-outline hidden" id="stop-selected" disabled>停止选中目标</button><button class="primary" id="fit-open" disabled>批量拟合 <span id="selected-count"></span></button></div>
       </div>
       <div class="data-scope-tabs" role="tablist" aria-label="数据范围"><button class="active" data-data-scope="owned" role="tab">我的数据</button><button data-data-scope="shared" role="tab">共享项目</button></div>
-      <div class="toolbar card"><label class="project-filter"><span>Project name</span><select id="project-select"></select></label><button class="secondary hidden" id="project-members-open" type="button">成员管理</button><input id="target-search" placeholder="搜索星系 ID"><span id="data-summary" class="muted"></span></div>
+      <div class="toolbar card"><label class="project-filter"><span>项目</span><select id="project-select"></select></label><button class="secondary hidden" id="project-members-open" type="button">成员管理</button><input id="target-search" placeholder="搜索星系 ID"><span id="data-summary" class="muted"></span></div>
       <div id="shared-data-note" class="shared-data-note hidden">共享项目为只读：你可以查看拟合历史、结果文件并下载，但不能上传数据、发起拟合或修改审核结果。</div>
       <div class="table-card card">
-        <table><thead><tr><th><input id="select-all" type="checkbox"></th><th>星系</th><th>原图</th><th>数据类型</th><th>Project name</th><th>拟合历史</th><th>当前接受结果</th><th>限定成分 <small>expert_components</small></th><th>其他特定拟合要求</th><th>最近状态</th><th>更新时间</th><th>操作</th></tr></thead><tbody id="target-rows"></tbody></table>
+        <table class="galaxy-table" aria-label="星系数据">
+          <colgroup>
+            <col class="check-col"><col class="galaxy-col"><col class="preview-col"><col class="project-col">
+            <col class="history-col"><col><col><col class="status-col"><col class="actions-col">
+          </colgroup>
+          <thead><tr>
+            <th><input id="select-all" type="checkbox" aria-label="全选星系"></th>
+            <th>星系</th><th>原图</th><th>所属项目</th><th>拟合历史</th>
+            <th title="填写限定成分后自动使用专家模式">限定成分</th><th>其他拟合要求</th>
+            <th>状态与更新</th><th>操作</th>
+          </tr></thead>
+          <tbody id="target-rows"></tbody>
+        </table>
         <div id="target-empty" class="empty hidden"><b>还没有星系数据</b><span>上传 image、sigma、PSF、mask 和可选的 feedme 文件后即可创建批量拟合。</span></div>
       </div>
     </section>
@@ -179,6 +191,6 @@
   </dialog>
   <dialog id="users-dialog" class="wide-dialog users-dialog"><form method="dialog" class="dialog-head"><div><h2>账号管理</h2><p>忘记密码申请会显示在这里；重置后用户首次登录必须修改临时密码。</p></div><button>×</button></form><div class="users-layout"><form id="create-user-form" class="create-user-panel"><h3>创建账号</h3><label>用户名<input name="username" minlength="3" maxlength="32" required placeholder="例如 zhangsan"></label><label>显示名称<input name="display_name" maxlength="64" required placeholder="例如 张三"></label><label>临时密码<input name="temporary_password" type="password" minlength="8" maxlength="128" required autocomplete="new-password"></label><p class="form-error"></p><button class="primary" type="submit">创建用户</button></form><section class="user-list-panel"><h3>平台账号</h3><div class="table-card"><table class="users-table"><thead><tr><th>用户</th><th>角色</th><th>状态</th><th>密码重置</th><th>最后登录</th><th>操作</th></tr></thead><tbody id="user-rows"></tbody></table></div></section></div></dialog>
   <div id="toast"></div>
-  <script src="/static/app.js?v=20261229-auto-mode"></script>
+  <script src="/static/app.js?v=20261229-target-layout"></script>
 </body>
 </html>
